@@ -491,6 +491,169 @@ struct RenderEngineSmokeTests {
         #expect(logText.contains("audio mux completed"))
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func completedExportPublishesMovie(withAudio: Bool, hasExistingOutput: Bool) async throws {
+        try await withExportFixture(withAudio: withAudio, hasExistingOutput: hasExistingOutput) { fixture in
+            try await fixture.engine.export(imageURLs: fixture.images, outputURL: fixture.output) { progress in
+                if progress == 1 {
+                    #expect((try? Data(contentsOf: fixture.output)) == fixture.original)
+                }
+            }
+
+            #expect(try Data(contentsOf: fixture.output) != fixture.original)
+            let asset = AVURLAsset(url: fixture.output)
+            #expect(try await asset.loadTracks(withMediaType: .video).count == 1)
+            #expect(try await asset.loadTracks(withMediaType: .audio).count == (withAudio ? 1 : 0))
+            try fixture.expectNoTemporaryFiles(outputExists: true)
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func videoFailurePreservesDestination(withAudio: Bool, hasExistingOutput: Bool) async throws {
+        try await withExportFixture(withAudio: withAudio, hasExistingOutput: hasExistingOutput) { fixture in
+            let missingImage = fixture.directory.appendingPathComponent("missing.png")
+            do {
+                try await fixture.engine.export(imageURLs: [fixture.images[0], missingImage], outputURL: fixture.output) { _ in }
+                Issue.record("Expected video encoding to fail on the missing image")
+            } catch RenderEngineError.assetLoadFailed(let index, _) {
+                #expect(index == 1)
+            }
+
+            fixture.expectOriginalOutput()
+            try fixture.expectNoTemporaryFiles(outputExists: hasExistingOutput)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func muxFailurePreservesDestination(hasExistingOutput: Bool) async throws {
+        try await withExportFixture(withAudio: true, hasExistingOutput: hasExistingOutput) { fixture in
+            let audio = try #require(fixture.audio)
+            do {
+                try await fixture.engine.export(imageURLs: fixture.images, outputURL: fixture.output) { progress in
+                    if progress == 1 {
+                        do {
+                            try FileManager.default.removeItem(at: audio)
+                        } catch {
+                            Issue.record("Failed to remove audio before muxing: \(error)")
+                        }
+                    }
+                }
+                Issue.record("Expected muxing to fail on the missing audio source")
+            } catch RenderEngineError.exportFailed {
+                let logURL = RenderLogger.resolvedLogURL(for: fixture.output)
+                #expect(try String(contentsOf: logURL, encoding: .utf8).contains("audio mux start"))
+            }
+
+            fixture.expectOriginalOutput()
+            try fixture.expectNoTemporaryFiles(outputExists: hasExistingOutput, audioExists: false)
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func cancelledExportPreservesDestination(withAudio: Bool, hasExistingOutput: Bool) async throws {
+        try await withExportFixture(withAudio: withAudio, hasExistingOutput: hasExistingOutput) { fixture in
+            let export = Task {
+                try await fixture.engine.export(imageURLs: fixture.images, outputURL: fixture.output) { progress in
+                    if progress == 1 {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                }
+            }
+
+            do {
+                try await export.value
+                Issue.record("Expected cancellation after the final frame")
+            } catch RenderEngineError.cancelled {
+                fixture.expectOriginalOutput()
+            }
+            try fixture.expectNoTemporaryFiles(outputExists: hasExistingOutput)
+        }
+    }
+
+    @Test
+    func publishFailurePreservesDestinationDirectory() async throws {
+        try await withExportFixture(withAudio: true, hasExistingOutput: false) { fixture in
+            try FileManager.default.createDirectory(at: fixture.output, withIntermediateDirectories: false)
+            let original = fixture.output.appendingPathComponent("existing.txt")
+            let bytes = Data("existing data".utf8)
+            try bytes.write(to: original)
+
+            do {
+                try await fixture.engine.export(imageURLs: fixture.images, outputURL: fixture.output) { _ in }
+                Issue.record("Expected publishing a file to fail at a directory destination")
+            } catch RenderEngineError.exportFailed {
+                let logURL = RenderLogger.resolvedLogURL(for: fixture.output)
+                #expect(try String(contentsOf: logURL, encoding: .utf8).contains("audio mux completed"))
+            }
+
+            #expect(try Data(contentsOf: original) == bytes)
+            try fixture.expectNoTemporaryFiles(outputExists: true)
+        }
+    }
+
+    private func withExportFixture(
+        withAudio: Bool,
+        hasExistingOutput: Bool,
+        run: (ExportFixture) async throws -> Void
+    ) async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ReelFlowPublish-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let images = try makeTestImages(in: directory, count: 2)
+        let output = directory.appendingPathComponent("output.mp4")
+        let audio = withAudio ? directory.appendingPathComponent("tone.caf") : nil
+        if let audio {
+            try writeToneAudio(to: audio, duration: 1.0)
+        }
+
+        let settings = RenderSettings(
+            outputSize: CGSize(width: 320, height: 240),
+            fps: 10,
+            imageDuration: 0.4,
+            transitionDuration: 0,
+            enableKenBurns: false,
+            layout: LayoutSettings(horizontalMargin: 24, topMargin: 16, bottomMargin: 20, innerPadding: 4),
+            plate: PlateSettings(enabled: false, height: 0, baselineOffset: 0, fontSize: 12),
+            audioTrack: audio.map { AudioTrackSettings(sourceURL: $0, volume: 1) }
+        )
+        let engine = RenderEngine(settings: settings)
+        if hasExistingOutput {
+            try await engine.export(imageURLs: [images[0]], outputURL: output) { _ in }
+        }
+        let original = hasExistingOutput ? try Data(contentsOf: output) : nil
+        try await run(ExportFixture(
+            directory: directory, output: output, images: images, audio: audio, engine: engine, original: original
+        ))
+    }
+
+    private struct ExportFixture {
+        let directory: URL
+        let output: URL
+        let images: [URL]
+        let audio: URL?
+        let engine: RenderEngine
+        let original: Data?
+
+        func expectOriginalOutput() {
+            #expect((try? Data(contentsOf: output)) == original)
+            #expect(FileManager.default.fileExists(atPath: output.path) == (original != nil))
+        }
+
+        func expectNoTemporaryFiles(outputExists: Bool, audioExists: Bool = true) throws {
+            var expectedNames = Set(images.map(\.lastPathComponent))
+            expectedNames.insert("output.render.log")
+            if outputExists {
+                expectedNames.insert(output.lastPathComponent)
+            }
+            if let audio, audioExists {
+                expectedNames.insert(audio.lastPathComponent)
+            }
+            #expect(try Set(FileManager.default.contentsOfDirectory(atPath: directory.path)) == expectedNames)
+        }
+    }
+
     @Test
     func exportPipelineKeepsShortAudioWithoutLoop() async throws {
         let tempDir = FileManager.default.temporaryDirectory

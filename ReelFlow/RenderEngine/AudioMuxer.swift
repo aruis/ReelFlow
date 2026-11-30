@@ -6,7 +6,6 @@ enum AudioMuxerError: LocalizedError {
     case missingAudioTrack
     case cannotCreateExportSession
     case exportFailed(String)
-    case cancelled
 
     var errorDescription: String? {
         switch self {
@@ -18,8 +17,6 @@ enum AudioMuxerError: LocalizedError {
             return String(localized: "无法创建音视频混流会话")
         case .exportFailed(let message):
             return String(localized: "音频混流失败: \(message)")
-        case .cancelled:
-            return String(localized: "音频混流已取消")
         }
     }
 }
@@ -32,6 +29,7 @@ enum AudioMuxer {
         shutterTrack: ShutterSoundTrackSettings?,
         shutterTimes: [TimeInterval]
     ) async throws {
+        try Task.checkCancellation()
         let videoAsset = AVURLAsset(url: videoURL)
 
         let videoTrack = try await videoAsset.loadTracks(withMediaType: .video).first
@@ -84,6 +82,7 @@ enum AudioMuxer {
             if backgroundTrack.loopEnabled {
                 var cursor = CMTime.zero
                 while cursor < videoDuration {
+                    try Task.checkCancellation()
                     let remaining = videoDuration - cursor
                     let segmentDuration = CMTimeMinimum(audioDuration, remaining)
                     try compositionAudioTrack.insertTimeRange(
@@ -129,6 +128,7 @@ enum AudioMuxer {
             }
 
             for shutterTime in shutterTimes {
+                try Task.checkCancellation()
                 let delayedTime = shutterTime + shutterTrack.delay
                 let atTime = CMTime(seconds: delayedTime, preferredTimescale: 600)
                 guard atTime < videoDuration else { continue }
@@ -149,10 +149,6 @@ enum AudioMuxer {
         let audioMix = AVMutableAudioMix()
         audioMix.inputParameters = mixParameters
 
-        if FileManager.default.fileExists(atPath: outputURL.path) {
-            try FileManager.default.removeItem(at: outputURL)
-        }
-
         guard
             let exporter = AVAssetExportSession(
                 asset: composition,
@@ -171,6 +167,7 @@ enum AudioMuxer {
         nonisolated(unsafe) let unsafeExporter = exporter
 
         try await withTaskCancellationHandler {
+            try Task.checkCancellation()
             try await withCheckedThrowingContinuation { continuation in
                 exporterBox.value.exportAsynchronously {
                     switch exporterBox.value.status {
@@ -181,18 +178,21 @@ enum AudioMuxer {
                             throwing: AudioMuxerError.exportFailed(exporterBox.value.error?.localizedDescription ?? "unknown")
                         )
                     case .cancelled:
-                        continuation.resume(throwing: AudioMuxerError.cancelled)
+                        continuation.resume(throwing: CancellationError())
                     default:
                         continuation.resume(
                             throwing: AudioMuxerError.exportFailed("unexpected status: \(exporterBox.value.status.rawValue)")
                         )
                     }
                 }
+                // Cancellation can arrive after the check and before export starts.
+                if Task.isCancelled {
+                    exporterBox.value.cancelExport()
+                }
             }
         } onCancel: {
             unsafeExporter.cancelExport()
         }
-
     }
 }
 

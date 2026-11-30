@@ -2,6 +2,7 @@ import Foundation
 import CoreImage
 import CoreGraphics
 import ImageIO
+import Darwin
 
 enum RenderEngineError: LocalizedError {
     case emptyInput
@@ -155,63 +156,62 @@ final class RenderEngine {
 
         let composer = FrameComposer(settings: settings)
         let requiresAudioMux = settings.audioTrack != nil || settings.shutterSoundTrack != nil
-        let intermediateVideoOutputURL: URL
-        if requiresAudioMux {
-            intermediateVideoOutputURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("ReelFlow-Video-\(UUID().uuidString).mp4")
-            if FileManager.default.fileExists(atPath: intermediateVideoOutputURL.path) {
-                try? FileManager.default.removeItem(at: intermediateVideoOutputURL)
-            }
-        } else {
-            intermediateVideoOutputURL = outputURL
-        }
 
+        var stagingDirectory: URL?
         do {
+            try Task.checkCancellation()
+            let directory = try Self.makeStagingDirectory(for: outputURL, runID: runID)
+            stagingDirectory = directory
+            let videoURL = directory.appendingPathComponent("video.mp4")
             let exporter = VideoExporter(settings: settings)
             try await exporter.export(
                 sourceURLs: imageURLs,
                 targetMaxDimension: targetMaxDimension,
                 timeline: timeline,
                 composer: composer,
-                to: intermediateVideoOutputURL,
+                to: videoURL,
                 logger: logger,
                 progress: progress
             )
 
+            let completedURL: URL
             if requiresAudioMux {
+                completedURL = directory.appendingPathComponent("muxed.mp4")
                 await logger.log("audio mux start")
                 try await AudioMuxer.muxTracks(
-                    videoURL: intermediateVideoOutputURL,
-                    outputURL: outputURL,
+                    videoURL: videoURL,
+                    outputURL: completedURL,
                     backgroundTrack: settings.audioTrack,
                     shutterTrack: settings.shutterSoundTrack,
                     shutterTimes: timeline.clips.map(\.start)
                 )
                 await logger.log("audio mux completed")
-                try? FileManager.default.removeItem(at: intermediateVideoOutputURL)
+            } else {
+                completedURL = videoURL
             }
 
-            await logger.log("export completed")
-        } catch is CancellationError {
-            await logger.log("export cancelled")
-            await cleanupPartialOutput(at: outputURL, logger: logger)
-            throw RenderEngineError.cancelled
-        } catch VideoExporterError.cancelled {
-            await logger.log("export cancelled")
-            await cleanupPartialOutput(at: outputURL, logger: logger)
-            throw RenderEngineError.cancelled
-        } catch let error as VideoExporterError {
-            await logger.log("export failed: \(error.localizedDescription)")
-            await cleanupPartialOutput(at: outputURL, logger: logger)
-            switch error {
-            case .assetLoadFailed(let index, let message):
-                throw RenderEngineError.assetLoadFailed(index: index, message: message)
-            default:
-                throw RenderEngineError.exportFailed(error.localizedDescription)
+            // A same-volume rename publishes the file in one step, even if the
+            // destination has appeared or disappeared during export.
+            try Task.checkCancellation()
+            guard rename(completedURL.path, outputURL.path) == 0 else {
+                let code = errno
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [
+                    NSFilePathErrorKey: outputURL.path
+                ])
             }
+
+            await Self.removeStagingDirectory(stagingDirectory, logger: logger)
+            await logger.log("export completed")
         } catch {
+            await Self.removeStagingDirectory(stagingDirectory, logger: logger)
+            if Task.isCancelled || error is CancellationError {
+                await logger.log("export cancelled")
+                throw RenderEngineError.cancelled
+            }
             await logger.log("export failed: \(error.localizedDescription)")
-            await cleanupPartialOutput(at: outputURL, logger: logger)
+            if case VideoExporterError.assetLoadFailed(let index, let message) = error {
+                throw RenderEngineError.assetLoadFailed(index: index, message: message)
+            }
             throw RenderEngineError.exportFailed(error.localizedDescription)
         }
     }
@@ -254,17 +254,26 @@ final class RenderEngine {
         }
     }
 
-    nonisolated private func cleanupPartialOutput(at outputURL: URL, logger: RenderLogger) async {
-        guard FileManager.default.fileExists(atPath: outputURL.path) else {
-            await logger.log("cleanup skipped: no partial file")
-            return
-        }
-
+    nonisolated private static func makeStagingDirectory(for outputURL: URL, runID: String) throws -> URL {
+        let manager = FileManager.default
+        let directory = outputURL.deletingLastPathComponent()
+            .appendingPathComponent(".ReelFlow-Export-\(runID)", isDirectory: true)
         do {
-            try FileManager.default.removeItem(at: outputURL)
-            await logger.log("cleanup partial output: removed \(outputURL.lastPathComponent)")
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+            return directory
+        } catch let error as CocoaError where error.code == .fileWriteNoPermission {
+            // A save panel can grant access to the output file alone. Foundation
+            // supplies a writable temporary directory on the destination volume.
+            return try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: outputURL, create: true)
+        }
+    }
+
+    nonisolated private static func removeStagingDirectory(_ directory: URL?, logger: RenderLogger) async {
+        guard let directory else { return }
+        do {
+            try FileManager.default.removeItem(at: directory)
         } catch {
-            await logger.log("cleanup failed: \(error.localizedDescription)")
+            await logger.log("staging cleanup failed: \(error.localizedDescription)")
         }
     }
 

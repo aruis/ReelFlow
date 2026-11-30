@@ -8,7 +8,6 @@ enum VideoExporterError: LocalizedError {
     case cannotCreateWriter
     case cannotCreatePixelBuffer
     case missingPixelBufferPool
-    case cancelled
     case writerFailed(String)
     case assetLoadFailed(Int, String)
 
@@ -20,8 +19,6 @@ enum VideoExporterError: LocalizedError {
             return String(localized: "无法创建像素缓冲区")
         case .missingPixelBufferPool:
             return String(localized: "无法获取像素缓冲区池")
-        case .cancelled:
-            return String(localized: "导出已取消")
         case .writerFailed(let message):
             return String(localized: "视频导出失败: \(message)")
         case .assetLoadFailed(let index, let message):
@@ -50,9 +47,7 @@ final class VideoExporter {
         logger: RenderLogger,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        if FileManager.default.fileExists(atPath: outputURL.path) {
-            try FileManager.default.removeItem(at: outputURL)
-        }
+        try Task.checkCancellation()
 
         guard let writer = try? AVAssetWriter(outputURL: outputURL, fileType: .mp4) else {
             throw VideoExporterError.cannotCreateWriter
@@ -85,7 +80,14 @@ final class VideoExporter {
         }
         writer.add(input)
 
-        writer.startWriting()
+        guard writer.startWriting() else {
+            throw writer.error ?? VideoExporterError.cannotCreateWriter
+        }
+        defer {
+            if writer.status == .writing {
+                writer.cancelWriting()
+            }
+        }
         writer.startSession(atSourceTime: .zero)
 
         let fps = settings.fps
@@ -111,17 +113,11 @@ final class VideoExporter {
         let exportStartNanos = DispatchTime.now().uptimeNanoseconds
 
         for frameIndex in 0..<totalFrames {
-            if Task.isCancelled {
-                writer.cancelWriting()
-                await logger.log("cancelled at frame \(frameIndex)")
-                throw VideoExporterError.cancelled
-            }
+            try Task.checkCancellation()
 
             while !input.isReadyForMoreMediaData {
-                if Task.isCancelled {
-                    writer.cancelWriting()
-                    await logger.log("cancelled while waiting writer at frame \(frameIndex)")
-                    throw VideoExporterError.cancelled
+                guard writer.status == .writing else {
+                    throw VideoExporterError.writerFailed(writer.error?.localizedDescription ?? "writer status: \(writer.status.rawValue)")
                 }
                 try await Task.sleep(nanoseconds: 2_000_000)
             }
@@ -203,18 +199,14 @@ final class VideoExporter {
             }
         }
 
+        try Task.checkCancellation()
         input.markAsFinished()
-
-        if Task.isCancelled {
-            writer.cancelWriting()
-            await logger.log("cancelled before finishWriting")
-            throw VideoExporterError.cancelled
-        }
-
         await writer.finishWriting()
-        if let error = writer.error {
-            await logger.log("finishWriting failed: \(error.localizedDescription)")
-            throw VideoExporterError.writerFailed(error.localizedDescription)
+        try Task.checkCancellation()
+        guard writer.status == .completed else {
+            let message = writer.error?.localizedDescription ?? "writer status: \(writer.status.rawValue)"
+            await logger.log("finishWriting failed: \(message)")
+            throw VideoExporterError.writerFailed(message)
         }
         let wallClockNanos = DispatchTime.now().uptimeNanoseconds &- exportStartNanos
         await logger.log(
