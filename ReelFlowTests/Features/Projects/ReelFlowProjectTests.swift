@@ -146,6 +146,7 @@ struct ReelFlowProjectTests {
         try Data("not a project".utf8).write(to: malformed)
 
         let free = ExportViewModel()
+        free.setTimelinePreviewEnabled(false)
         let currentProject = directory.appendingPathComponent("Current.reelflow")
         free.imageURLs = [directory.appendingPathComponent("current.png")]
         try free.saveProject(to: currentProject)
