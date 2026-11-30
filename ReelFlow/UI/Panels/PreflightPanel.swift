@@ -247,7 +247,7 @@ struct PreflightPanel: View {
     }
 
     private func issueRow(_ issue: PreflightIssue) -> some View {
-        let isSelectedAssetIssue = selectedAssetURL?.lastPathComponent == issue.fileName
+        let isSelectedAssetIssue = selectedAssetURL.map { viewModel.assetURL(for: issue) == $0 } ?? false
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(issue.severity == .mustFix ? String(localized: "必须修复") : String(localized: "建议关注"))

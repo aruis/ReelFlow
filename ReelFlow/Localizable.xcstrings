@@ -4,6 +4,246 @@
     "" : {
       "shouldTranslate" : false
     },
+    "保存当前项目的更改？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save changes to the current project?"
+          }
+        }
+      }
+    },
+    "保存项目" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Project"
+          }
+        }
+      }
+    },
+    "放弃更改" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discard Changes"
+          }
+        }
+      }
+    },
+    "取消" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel"
+          }
+        }
+      }
+    },
+    "打开项目失败：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not open project: %@"
+          }
+        }
+      }
+    },
+    "保存项目失败：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not save project: %@"
+          }
+        }
+      }
+    },
+    "已打开项目：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opened project: %@"
+          }
+        }
+      }
+    },
+    "项目已保存：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved project: %@"
+          }
+        }
+      }
+    },
+    "已替换第 %lld 张图片" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replaced photo %lld"
+          }
+        }
+      }
+    },
+    "所选图片已在当前项目中" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The selected photo is already in this project"
+          }
+        }
+      }
+    },
+    "无法读取所选图片" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The selected photo could not be read"
+          }
+        }
+      }
+    },
+    "背景音频缺失，请重新选择" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Background audio is missing. Select the file again."
+          }
+        }
+      }
+    },
+    "自定义快门声缺失，请重新选择" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The custom shutter sound is missing. Select the file again."
+          }
+        }
+      }
+    },
+    "无法定位问题素材" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not locate the asset"
+          }
+        }
+      }
+    },
+    "素材缺失，请重新定位" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asset missing. Locate the file again."
+          }
+        }
+      }
+    },
+    "素材缺失" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Missing Asset"
+          }
+        }
+      }
+    },
+    "打开项目…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Project…"
+          }
+        }
+      }
+    },
+    "项目另存为…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Project As…"
+          }
+        }
+      }
+    },
+    "重新定位素材…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Locate Asset…"
+          }
+        }
+      }
+    },
+    "替换图片…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace Photo…"
+          }
+        }
+      }
+    },
+    "项目" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Project"
+          }
+        }
+      }
+    },
+    "不支持此项目版本" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This project version is unsupported"
+          }
+        }
+      }
+    },
+    "项目中的素材引用无效或重复" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The project has invalid or duplicate asset references"
+          }
+        }
+      }
+    },
+    "重新选择" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose Again"
+          }
+        }
+      }
+    },
     "（可选）生成预览" : {
       "localizations" : {
         "en" : {

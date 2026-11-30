@@ -25,6 +25,7 @@ extension ExportViewModel {
         ignoredPreflightIssueKeys = []
         preflightIssueFilter = .all
         skippedAssetNamesFromPreflight = []
+        skippedAssetIDsFromPreflight = []
         pendingRequestFromPreflight = nil
         workflow.setIdleMessage(String(localized: "已选择 \(imageURLs.count) 张图片"))
 
@@ -56,8 +57,7 @@ extension ExportViewModel {
         guard let index = imageURLs.firstIndex(of: url) else { return }
 
         imageURLs.remove(at: index)
-        failedAssetNames.removeAll(where: { $0 == url.lastPathComponent })
-        skippedAssetNamesFromPreflight.removeAll(where: { $0 == url.lastPathComponent })
+        removeAssetIssueMarkers(for: [url])
         preflightReport = nil
         ignoredPreflightIssueKeys = []
         preflightIssueFilter = .all
@@ -92,9 +92,7 @@ extension ExportViewModel {
         guard remaining.count != imageURLs.count else { return }
 
         imageURLs = remaining
-        let removedNames = Set(urls.map(\.lastPathComponent))
-        failedAssetNames.removeAll(where: { removedNames.contains($0) })
-        skippedAssetNamesFromPreflight.removeAll(where: { removedNames.contains($0) })
+        removeAssetIssueMarkers(for: targets)
         preflightReport = nil
         ignoredPreflightIssueKeys = []
         preflightIssueFilter = .all
@@ -113,7 +111,7 @@ extension ExportViewModel {
         previewSecond = min(previewSecond, previewMaxSecond)
         previewStatusMessage = String(localized: "素材已更新，请生成预览")
         previewErrorMessage = nil
-        workflow.setIdleMessage(String(localized: "已删除 \(removedNames.count) 张素材"))
+        workflow.setIdleMessage(String(localized: "已删除 \(targets.count) 张素材"))
 
         if isSettingsValid {
             generatePreview()
@@ -136,6 +134,7 @@ extension ExportViewModel {
         ignoredPreflightIssueKeys = []
         preflightIssueFilter = .all
         skippedAssetNamesFromPreflight = []
+        skippedAssetIDsFromPreflight = []
         pendingRequestFromPreflight = nil
         previewImage = nil
         previewStatusMessage = String(localized: "素材顺序已更新，请生成预览")
@@ -145,6 +144,8 @@ extension ExportViewModel {
 
 
     func appendImages(_ urls: [URL], source: String) {
+        let scopes = urls.map(ProjectSecurityScope.init)
+        defer { withExtendedLifetime(scopes) {} }
         let incoming = normalizedImageURLs(from: urls)
         guard !incoming.isEmpty else {
             workflow.setIdleMessage(String(localized: "未检测到可用图片"))
@@ -173,6 +174,7 @@ extension ExportViewModel {
         ignoredPreflightIssueKeys = []
         preflightIssueFilter = .all
         skippedAssetNamesFromPreflight = []
+        skippedAssetIDsFromPreflight = []
         pendingRequestFromPreflight = nil
         previewImage = nil
         previewSecond = min(previewSecond, previewMaxSecond)

@@ -19,7 +19,7 @@ extension PhotoOrientationStrategy {
 
 extension PreflightIssue {
     var ignoreKey: String {
-        "\(index)|\(severity.rawValue)|\(fileName)|\(message)"
+        "\(assetID?.uuidString ?? String(index))|\(severity.rawValue)|\(message)"
     }
 }
 
@@ -101,16 +101,29 @@ final class ExportViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let isDisabled: Bool
     }
 
-    @Published var imageURLs: [URL] = []
+    @Published var imageURLs: [URL] = [] {
+        didSet { rememberProjectPhotos() }
+    }
+    @Published var projectURL: URL?
+    @Published var projectGeneration = UUID()
+    @Published var projectErrorMessage: String?
+    var projectPhotos: [URL: ProjectPhoto] = [:]
+    var activePhotoURLsByID: [UUID: URL] = [:]
+    var projectMusic: ProjectMedia?
+    var projectShutterSound: ProjectMedia?
+    var projectFileScope: ProjectSecurityScope?
+    var savedProjectData: Data?
     @Published var outputURL: URL?
     @Published var previewImage: CGImage?
     @Published var previewSecond: Double = 0
     @Published var previewStatusMessage: String = String(localized: "未生成预览")
     @Published var previewErrorMessage: String?
     @Published var failedAssetNames: [String] = []
+    @Published var failedAssetIDs: Set<UUID> = []
     @Published var preflightReport: PreflightReport?
     @Published var ignoredPreflightIssueKeys: Set<String> = []
     @Published var skippedAssetNamesFromPreflight: [String] = []
+    @Published var skippedAssetIDsFromPreflight: Set<UUID> = []
     @Published var fileListFilter: FileListFilter = .all
     @Published var preflightIssueFilter: PreflightIssueFilter = .all
     @Published var config = RenderEditorConfig()
@@ -448,63 +461,75 @@ final class ExportViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     var orderedImageURLsForDisplay: [URL] {
-        let problematic = problematicAssetNameSet
+        let problematic = problematicAssetURLs
         return imageURLs.sorted { lhs, rhs in
-            let lhsProblematic = problematic.contains(lhs.lastPathComponent)
-            let rhsProblematic = problematic.contains(rhs.lastPathComponent)
-            if lhsProblematic != rhsProblematic {
-                return lhsProblematic && !rhsProblematic
+            if problematic.contains(lhs) != problematic.contains(rhs) {
+                return problematic.contains(lhs)
             }
             return lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
         }
     }
 
     var filteredImageURLsForDisplay: [URL] {
-        let problematic = problematicAssetNameSet
-        let mustFix = mustFixAssetNameSet
         switch fileListFilter {
         case .all:
             return orderedImageURLsForDisplay
         case .problematic:
-            return orderedImageURLsForDisplay.filter { problematic.contains($0.lastPathComponent) }
+            let problematic = problematicAssetURLs
+            return orderedImageURLsForDisplay.filter { problematic.contains($0) }
         case .mustFix:
-            return orderedImageURLsForDisplay.filter { mustFix.contains($0.lastPathComponent) }
+            let mustFix = mustFixAssetURLs
+            return orderedImageURLsForDisplay.filter { mustFix.contains($0) }
         case .normal:
-            return orderedImageURLsForDisplay.filter { !problematic.contains($0.lastPathComponent) }
+            let problematic = problematicAssetURLs
+            return orderedImageURLsForDisplay.filter { !problematic.contains($0) }
         }
     }
 
-    var problematicAssetNameSet: Set<String> {
-        var names = Set(failedAssetNames)
-        if let report = preflightReport {
-            for issue in report.issues where !ignoredPreflightIssueKeys.contains(issue.ignoreKey) {
-                names.insert(issue.fileName)
-            }
+    var problematicAssetURLs: Set<URL> {
+        let issues = preflightReport?.issues ?? []
+        let issueURLs = issues.lazy
+            .filter { !self.ignoredPreflightIssueKeys.contains($0.ignoreKey) }
+            .compactMap { self.assetURL(for: $0) }
+        let otherProblemURLs = imageURLs.filter {
+            isProjectPhotoMissing($0) || hasAssetFailure($0) || wasAssetSkipped($0)
         }
-        for skipped in skippedAssetNamesFromPreflight {
-            names.insert(skipped)
-        }
-        return names
+        return Set(issueURLs).union(otherProblemURLs)
     }
 
-    var mustFixAssetNameSet: Set<String> {
-        guard let report = preflightReport else { return [] }
-        return Set(
-            report.issues
-                .filter { $0.severity == .mustFix && !ignoredPreflightIssueKeys.contains($0.ignoreKey) }
-                .map(\.fileName)
-        )
+    var mustFixAssetURLs: Set<URL> {
+        let issues = preflightReport?.blockingIssues ?? []
+        let issueURLs = issues.lazy
+            .filter { !self.ignoredPreflightIssueKeys.contains($0.ignoreKey) }
+            .compactMap { self.assetURL(for: $0) }
+        return Set(issueURLs).union(imageURLs.filter { isProjectPhotoMissing($0) })
     }
 
-    func preflightIssueTags(for fileName: String) -> [String] {
-        guard let report = preflightReport else { return [] }
-        let issues = report.issues.filter {
-            $0.fileName == fileName && !ignoredPreflightIssueKeys.contains($0.ignoreKey)
+    func hasAssetFailure(_ url: URL) -> Bool {
+        projectPhotos[url].map { failedAssetIDs.contains($0.id) } ?? false
+    }
+
+    func wasAssetSkipped(_ url: URL) -> Bool {
+        projectPhotos[url].map { skippedAssetIDsFromPreflight.contains($0.id) } ?? false
+    }
+
+    func assetURL(for issue: PreflightIssue) -> URL? {
+        if let assetID = issue.assetID {
+            return activePhotoURLsByID[assetID]
         }
-        guard !issues.isEmpty else { return [] }
+        guard imageURLs.indices.contains(issue.index) else { return nil }
+        return imageURLs[issue.index]
+    }
+
+    func preflightIssueTags(for url: URL) -> [String] {
+        let issues = preflightReport?.issues.filter {
+            assetURL(for: $0) == url && !ignoredPreflightIssueKeys.contains($0.ignoreKey)
+        } ?? []
 
         var tags: [String] = []
-        if issues.contains(where: { $0.severity == .mustFix }) {
+        if isProjectPhotoMissing(url) {
+            tags.append(String(localized: "素材缺失"))
+        } else if issues.contains(where: { $0.severity == .mustFix }) {
             tags.append(String(localized: "必须修复"))
         }
         if issues.contains(where: { $0.severity == .shouldReview }) {

@@ -12,7 +12,7 @@ struct ExportViewModelAssetFilterTests {
         let c = URL(fileURLWithPath: "/tmp/c.jpg")
 
         viewModel.imageURLs = [a, b, c]
-        viewModel.failedAssetNames = ["c.jpg"]
+        viewModel.failedAssetIDs = Set(viewModel.assetIDs.suffix(1))
         viewModel.preflightReport = PreflightReport(
             scannedCount: 3,
             issues: [
@@ -123,21 +123,24 @@ struct ExportViewModelAssetFilterTests {
     @Test
     func ignoredPreflightIssueIsHiddenUntilRestored() {
         let viewModel = ExportViewModel()
+        let a = URL(fileURLWithPath: "/tmp/a.jpg")
+        let b = URL(fileURLWithPath: "/tmp/b.jpg")
+        viewModel.imageURLs = [a, b]
         let mustFix = PreflightIssue(index: 0, fileName: "a.jpg", message: "missing", severity: .mustFix)
         let review = PreflightIssue(index: 1, fileName: "b.jpg", message: "low res", severity: .shouldReview)
         viewModel.preflightReport = PreflightReport(scannedCount: 2, issues: [mustFix, review])
 
         #expect(viewModel.filteredPreflightIssues.count == 2)
-        #expect(viewModel.preflightIssueTags(for: "a.jpg").contains("必须修复"))
+        #expect(viewModel.preflightIssueTags(for: a).contains("必须修复"))
 
         viewModel.toggleIgnoreIssue(mustFix)
         #expect(viewModel.filteredPreflightIssues.count == 1)
         #expect(viewModel.filteredPreflightIssues.first?.fileName == "b.jpg")
-        #expect(!viewModel.preflightIssueTags(for: "a.jpg").contains("必须修复"))
+        #expect(!viewModel.preflightIssueTags(for: a).contains("必须修复"))
 
         viewModel.toggleIgnoreIssue(mustFix)
         #expect(viewModel.filteredPreflightIssues.count == 2)
-        #expect(viewModel.preflightIssueTags(for: "a.jpg").contains("必须修复"))
+        #expect(viewModel.preflightIssueTags(for: a).contains("必须修复"))
     }
 
     @Test

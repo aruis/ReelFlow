@@ -175,6 +175,12 @@ struct AudioSettingsSection: View {
                         }
                     }
 
+                    if viewModel.missingProjectMusic {
+                        Label("背景音频缺失，请重新选择", systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("音量")
@@ -266,6 +272,17 @@ struct AudioSettingsSection: View {
                     Text("当前构建未包含该型号快门声资源，请改用自定义文件或补充资源。")
                         .font(.caption2)
                         .foregroundStyle(.red)
+                }
+
+                if viewModel.missingProjectShutterSound {
+                    HStack {
+                        Label("自定义快门声缺失，请重新选择", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("重新选择") { viewModel.chooseShutterSoundTrack() }
+                            .disabled(viewModel.isBusy)
+                    }
+                    .font(.caption)
                 }
 
                 if viewModel.config.shutterSoundEnabled {

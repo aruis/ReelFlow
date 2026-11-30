@@ -174,8 +174,8 @@ struct AssetSidebarPanel: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
 
-                    if showProblemCount, viewModel.problematicAssetNameSet.count > 0 {
-                        Text(String(localized: "\(viewModel.problematicAssetNameSet.count) 问题"))
+                    if showProblemCount, viewModel.problematicAssetURLs.count > 0 {
+                        Text(String(localized: "\(viewModel.problematicAssetURLs.count) 问题"))
                             .font(.caption2)
                             .foregroundStyle(.orange)
                     }
@@ -231,17 +231,30 @@ struct AssetSidebarPanel: View {
         fileNameLineLimit: Int
     ) -> some View {
         let fileName = url.lastPathComponent
-        let tags = viewModel.preflightIssueTags(for: fileName)
+        let tags = viewModel.preflightIssueTags(for: url)
+        let isMissing = viewModel.isProjectPhotoMissing(url)
+        let hasFailure = viewModel.hasAssetFailure(url)
+        let isMustFix = tags.contains(String(localized: "必须修复"))
         let isSelected = selectedAssetURLs.contains(url)
         let isFocused = focusedAssetURL == url
 
         return VStack(alignment: .leading, spacing: 4) {
             ZStack(alignment: .topTrailing) {
-                AssetThumbnailView(url: url, height: thumbnailHeight)
+                if isMissing {
+                    VStack(spacing: 3) {
+                        Image(systemName: "exclamationmark.triangle")
+                        Text("素材缺失")
+                            .font(.caption)
+                    }
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    AssetThumbnailView(url: url, height: thumbnailHeight)
+                }
 
-                if !tags.isEmpty || viewModel.failedAssetNames.contains(fileName) {
+                if !isMissing && (!tags.isEmpty || hasFailure || viewModel.wasAssetSkipped(url)) {
                     Circle()
-                        .fill(viewModel.mustFixAssetNameSet.contains(fileName) || viewModel.failedAssetNames.contains(fileName) ? .red : .orange)
+                        .fill(isMustFix || hasFailure ? .red : .orange)
                         .frame(width: 8, height: 8)
                         .padding(6)
                 }
@@ -281,6 +294,13 @@ struct AssetSidebarPanel: View {
             handleAssetTap(url)
         }
         .contextMenu {
+            Button(isMissing ? String(localized: "重新定位素材…") : String(localized: "替换图片…")) {
+                if let replacement = viewModel.chooseReplacementPhoto(for: url) {
+                    selectedAssetURLs = [replacement]
+                    selectedAssetURL = replacement
+                }
+            }
+            .disabled(viewModel.isBusy)
             Button("删除") {
                 selectedAssetURLs = [url]
                 deleteSelectedAsset()
@@ -302,7 +322,7 @@ struct AssetSidebarPanel: View {
                 selectedAssetURLs = [source]
             }
         )
-        .help(assetTagLine(fileName: fileName, issueTags: tags))
+        .help(assetTagLine(url: url, issueTags: tags))
     }
 
     private func deleteSelectedAsset() {
@@ -376,15 +396,16 @@ struct AssetSidebarPanel: View {
         )
     }
 
-    private func assetTagLine(fileName: String, issueTags: [String]) -> String {
+    private func assetTagLine(url: URL, issueTags: [String]) -> String {
         var tags = issueTags
-        if viewModel.failedAssetNames.contains(fileName) {
+        if viewModel.hasAssetFailure(url) {
             tags.append(String(localized: "导出失败"))
         }
-        if viewModel.skippedAssetNamesFromPreflight.contains(fileName) {
+        if viewModel.wasAssetSkipped(url) {
             tags.append(String(localized: "已跳过"))
         }
-        return tags.joined(separator: " · ")
+        let tagText = tags.joined(separator: " · ")
+        return tags.isEmpty ? url.path : "\(tagText)\n\(url.path)"
     }
 
     private func filterToggleButtons(compact: Bool) -> some View {

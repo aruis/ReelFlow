@@ -238,8 +238,12 @@ final class RenderEngine {
             layerClips.reserveCapacity(snapshot.layers.count)
 
             for layer in snapshot.layers {
-                let asset = try ImageLoader.load(url: imageURLs[layer.clipIndex], targetMaxDimension: targetMaxDimension)
-                layerClips.append((layer, composer.makeClip(asset)))
+                do {
+                    let asset = try ImageLoader.load(url: imageURLs[layer.clipIndex], targetMaxDimension: targetMaxDimension)
+                    layerClips.append((layer, composer.makeClip(asset)))
+                } catch {
+                    throw RenderEngineError.assetLoadFailed(index: layer.clipIndex, message: error.localizedDescription)
+                }
             }
 
             let image = composer.composeFrame(layerClips: layerClips)

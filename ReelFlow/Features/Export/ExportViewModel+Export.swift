@@ -105,14 +105,18 @@ extension ExportViewModel {
         }
         if config.audioEnabled {
             let audioURL = URL(fileURLWithPath: config.audioFilePath)
-            if let message = AudioTrackValidation.validate(url: audioURL) {
+            if let message = missingProjectMusic
+                ? String(localized: "背景音频缺失，请重新选择")
+                : AudioTrackValidation.validate(url: audioURL) {
                 audioStatusMessage = message
                 workflow.setIdleMessage(String(localized: "音频校验失败: \(message)"))
                 return
             }
         }
         if let shutterTrack = config.resolvedShutterSoundTrack {
-            if let message = AudioTrackValidation.validate(url: shutterTrack.sourceURL) {
+            if let message = missingProjectShutterSound
+                ? String(localized: "自定义快门声缺失，请重新选择")
+                : AudioTrackValidation.validate(url: shutterTrack.sourceURL) {
                 shutterSoundStatusMessage = message
                 workflow.setIdleMessage(String(localized: "快门声校验失败: \(message)"))
                 return
@@ -124,10 +128,11 @@ extension ExportViewModel {
             outputURL: outputURL,
             settings: currentRenderSettings
         )
-        let report = ExportPreflightScanner.scan(imageURLs: request.imageURLs)
+        let report = scanProjectPhotos(request.imageURLs)
         preflightReport = report
         ignoredPreflightIssueKeys = []
         skippedAssetNamesFromPreflight = []
+        skippedAssetIDsFromPreflight = []
         preflightIssueFilter = report.hasBlockingIssues ? .mustFix : .all
         pendingRequestFromPreflight = request
 
@@ -159,9 +164,11 @@ extension ExportViewModel {
             return
         }
 
-        skippedAssetNamesFromPreflight = request.imageURLs.enumerated().compactMap { pair -> String? in
-            blockingIndexes.contains(pair.offset) ? pair.element.lastPathComponent : nil
+        let skipped = request.imageURLs.enumerated().compactMap { pair in
+            blockingIndexes.contains(pair.offset) ? pair.element : nil
         }
+        skippedAssetNamesFromPreflight = skipped.map(\.lastPathComponent)
+        skippedAssetIDsFromPreflight = Set(skipped.compactMap { projectPhotos[$0]?.id })
 
         pendingRequestFromPreflight = nil
         fileListFilter = .all
@@ -183,10 +190,11 @@ extension ExportViewModel {
         }
 
         let sourceURLs = pendingRequestFromPreflight?.imageURLs ?? imageURLs
-        let report = ExportPreflightScanner.scan(imageURLs: sourceURLs)
+        let report = scanProjectPhotos(sourceURLs)
         preflightReport = report
         ignoredPreflightIssueKeys = []
         skippedAssetNamesFromPreflight = []
+        skippedAssetIDsFromPreflight = []
         preflightIssueFilter = report.hasBlockingIssues ? .mustFix : .all
 
         if report.issues.isEmpty {
@@ -220,21 +228,26 @@ extension ExportViewModel {
 
     func focusAssetForIssue(_ issue: PreflightIssue) -> URL? {
         fileListFilter = .problematic
-        guard imageURLs.indices.contains(issue.index) else {
-            workflow.setIdleMessage(String(localized: "无法定位问题素材：索引越界。"))
+        guard let url = assetURL(for: issue) else {
+            workflow.setIdleMessage(String(localized: "无法定位问题素材"))
             return nil
         }
-        let url = imageURLs[issue.index]
         workflow.setIdleMessage(String(localized: "已定位问题素材：\(url.lastPathComponent)"))
         return url
     }
 
     func defaultProblematicAssetURL(from issues: [PreflightIssue]) -> URL? {
         let preferredIssue = issues.first(where: { $0.severity == .mustFix }) ?? issues.first
-        guard let issue = preferredIssue, imageURLs.indices.contains(issue.index) else {
-            return nil
-        }
-        return imageURLs[issue.index]
+        return preferredIssue.flatMap { assetURL(for: $0) }
+    }
+
+    private func scanProjectPhotos(_ urls: [URL]) -> PreflightReport {
+        let missingIDs = Set(urls.compactMap { isProjectPhotoMissing($0) ? projectPhotos[$0]?.id : nil })
+        return ExportPreflightScanner.scan(
+            imageURLs: urls,
+            assetIDs: urls.map { projectPhotos[$0]?.id },
+            missingAssetIDs: missingIDs
+        )
     }
 
     func isIssueIgnored(_ issue: PreflightIssue) -> Bool {
@@ -283,6 +296,12 @@ extension ExportViewModel {
             pendingPreviewRequest = (urls: urls, second: second, useProxySettings: useProxySettings)
             return
         }
+        if previewUsesMissingProjectPhoto(in: urls, at: second) {
+            previewImage = nil
+            previewStatusMessage = String(localized: "未生成预览")
+            previewErrorMessage = String(localized: "素材缺失，请重新定位")
+            return
+        }
 
         config.clampToSafeRange()
         guard isSettingsValid else {
@@ -323,7 +342,8 @@ extension ExportViewModel {
                 workflow.finishPreviewSuccess()
             } catch {
                 let logURL = outputURL.map { RenderLogger.resolvedLogURL(for: $0) }
-                let previewFailedAssetNames = Self.failedAssetNames(from: error, urls: urls)
+                let failedURL = Self.failedAssetURL(from: error, urls: urls)
+                let previewFailedAssetNames = failedURL.map { [$0.lastPathComponent] } ?? []
                 let failureContext = ExportFailureContext.from(
                     error: error,
                     failedAssetNames: previewFailedAssetNames,
@@ -333,7 +353,8 @@ extension ExportViewModel {
                 let advice = ExportRecoveryAdvisor.advice(for: failureContext)
                 previewStatusMessage = String(localized: "预览生成失败")
                 previewErrorMessage = failureContext.displayHead
-                if !previewFailedAssetNames.isEmpty {
+                if let failedURL, let assetID = projectPhotos[failedURL]?.id {
+                    failedAssetIDs.insert(assetID)
                     failedAssetNames = Array(Set(failedAssetNames + previewFailedAssetNames)).sorted()
                     fileListFilter = .problematic
                 }
@@ -463,6 +484,7 @@ extension ExportViewModel {
         guard workflow.beginExport(isRetry: fromRetry) else { return }
 
         failedAssetNames = []
+        failedAssetIDs = []
         recoveryAdvice = nil
         failureCardCopy = nil
 
@@ -497,13 +519,16 @@ extension ExportViewModel {
                 )
                 lastSuccessfulOutputURL = destination
                 failedAssetNames = []
+                failedAssetIDs = []
                 recoveryAdvice = nil
                 failureCardCopy = nil
                 lastFailedRequest = nil
             } catch {
                 lastFailedRequest = request
-                let failedNames = Self.failedAssetNames(from: error, urls: urls)
+                let failedURL = Self.failedAssetURL(from: error, urls: urls)
+                let failedNames = failedURL.map { [$0.lastPathComponent] } ?? []
                 failedAssetNames = failedNames
+                failedAssetIDs = Set(failedURL.flatMap { self.projectPhotos[$0]?.id }.map { [$0] } ?? [])
                 let failureContext = ExportFailureContext.from(
                     error: error,
                     failedAssetNames: failedNames,
@@ -612,19 +637,11 @@ extension ExportViewModel {
         }
     }
 
-    static func failedAssetNames(from error: Error, urls: [URL]) -> [String] {
-        guard let renderError = error as? RenderEngineError else { return [] }
-        switch renderError {
-        case let .assetLoadFailed(index, _):
-            guard urls.indices.contains(index) else { return ["index=\(index)"] }
-            return [urls[index].lastPathComponent]
-        case let .imageLoadFailed(message):
-            return urls
-                .map(\.lastPathComponent)
-                .filter { message.localizedCaseInsensitiveContains($0) }
-        default:
-            return []
-        }
+    private static func failedAssetURL(from error: Error, urls: [URL]) -> URL? {
+        guard let renderError = error as? RenderEngineError,
+              case let .assetLoadFailed(index, _) = renderError,
+              urls.indices.contains(index) else { return nil }
+        return urls[index]
     }
 
     func makeFailureCardCopy(

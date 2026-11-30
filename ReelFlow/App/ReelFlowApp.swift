@@ -9,15 +9,17 @@ import SwiftUI
 
 @main
 struct ReelFlowApp: App {
+    @NSApplicationDelegateAdaptor(ProjectOpenEvents.self) private var projectOpenEvents
     @StateObject private var purchaseStore = PurchaseStore()
 
     var body: some Scene {
-        WindowGroup {
-            ContentView(purchaseStore: purchaseStore)
+        WindowGroup(id: "workspace") {
+            ProjectWorkspaceWindow(purchaseStore: purchaseStore, openEvents: projectOpenEvents)
         }
         .defaultSize(width: 1200, height: 760)
         .commands {
             ReelFlowAppCommands(purchaseStore: purchaseStore)
+            ProjectWindowCommands()
         }
 
         Window(String(localized: "关于 ReelFlow"), id: AboutReelFlowView.windowID) {

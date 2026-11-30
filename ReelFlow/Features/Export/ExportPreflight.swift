@@ -7,6 +7,7 @@ enum PreflightSeverity: String, Codable, Sendable {
 }
 
 struct PreflightIssue: Codable, Sendable {
+    var assetID: UUID? = nil
     let index: Int
     let fileName: String
     let message: String
@@ -43,15 +44,31 @@ enum ExportPreflightScanner {
     nonisolated private static let reviewExtremeAspectRatioThreshold = 3.0
     nonisolated private static let suspiciousColorModels: Set<String> = ["CMYK", "Lab", "Indexed", "Monochrome", "Unknown"]
 
-    nonisolated static func scan(imageURLs: [URL]) -> PreflightReport {
+    nonisolated static func scan(
+        imageURLs: [URL], assetIDs: [UUID?] = [], missingAssetIDs: Set<UUID> = []
+    ) -> PreflightReport {
         var issues: [PreflightIssue] = []
         issues.reserveCapacity(imageURLs.count * 2)
 
         for (index, url) in imageURLs.enumerated() {
             let fileName = url.lastPathComponent
+            let assetID = assetIDs.indices.contains(index) ? assetIDs[index] : nil
+            if let assetID, missingAssetIDs.contains(assetID) {
+                issues.append(
+                    PreflightIssue(
+                        assetID: assetID,
+                        index: index,
+                        fileName: fileName,
+                        message: String(localized: "素材缺失，请重新定位"),
+                        severity: .mustFix
+                    )
+                )
+                continue
+            }
             if fileName.count > reviewFilenameLengthThreshold {
                 issues.append(
                     PreflightIssue(
+                        assetID: assetID,
                         index: index,
                         fileName: fileName,
                         message: String(localized: "文件名较长，部分系统导出时可能遇到路径/兼容问题"),
@@ -63,6 +80,7 @@ enum ExportPreflightScanner {
             guard FileManager.default.fileExists(atPath: url.path) else {
                 issues.append(
                     PreflightIssue(
+                        assetID: assetID,
                         index: index,
                         fileName: fileName,
                         message: String(localized: "文件不存在或已被移动"),
@@ -75,6 +93,7 @@ enum ExportPreflightScanner {
             guard FileManager.default.isReadableFile(atPath: url.path) else {
                 issues.append(
                     PreflightIssue(
+                        assetID: assetID,
                         index: index,
                         fileName: fileName,
                         message: String(localized: "文件不可读，请检查权限"),
@@ -91,6 +110,7 @@ enum ExportPreflightScanner {
             {
                 issues.append(
                     PreflightIssue(
+                        assetID: assetID,
                         index: index,
                         fileName: fileName,
                         message: String(localized: "文件大小为 0，无法导出"),
@@ -103,6 +123,7 @@ enum ExportPreflightScanner {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
                 issues.append(
                     PreflightIssue(
+                        assetID: assetID,
                         index: index,
                         fileName: fileName,
                         message: String(localized: "图片源无法读取，可能已损坏"),
@@ -115,6 +136,7 @@ enum ExportPreflightScanner {
             guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
                 issues.append(
                     PreflightIssue(
+                        assetID: assetID,
                         index: index,
                         fileName: fileName,
                         message: String(localized: "无法读取图片属性"),
@@ -129,6 +151,7 @@ enum ExportPreflightScanner {
             if width <= 0 || height <= 0 {
                 issues.append(
                     PreflightIssue(
+                        assetID: assetID,
                         index: index,
                         fileName: fileName,
                         message: String(localized: "像素尺寸异常（宽高为 0）"),
@@ -141,6 +164,7 @@ enum ExportPreflightScanner {
             if min(width, height) < 320 {
                 issues.append(
                     PreflightIssue(
+                        assetID: assetID,
                         index: index,
                         fileName: fileName,
                         message: String(localized: "分辨率较低，导出画质可能受影响"),
@@ -153,6 +177,7 @@ enum ExportPreflightScanner {
             if aspectRatio >= reviewExtremeAspectRatioThreshold {
                 issues.append(
                     PreflightIssue(
+                        assetID: assetID,
                         index: index,
                         fileName: fileName,
                         message: String(localized: "长宽比极端(\(String(format: "%.2f", aspectRatio)):1)，导出构图可能异常"),
@@ -167,6 +192,7 @@ enum ExportPreflightScanner {
             {
                 issues.append(
                     PreflightIssue(
+                        assetID: assetID,
                         index: index,
                         fileName: fileName,
                         message: String(localized: "色彩模型为 \(colorModel)，建议先转换为 RGB 以降低导出风险"),

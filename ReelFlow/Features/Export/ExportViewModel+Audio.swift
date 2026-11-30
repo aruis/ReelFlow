@@ -34,6 +34,8 @@ extension ExportViewModel {
     func importDroppedAudioTrack(_ urls: [URL]) -> Bool {
         guard !isBusy else { return false }
 
+        let scopes = urls.map(ProjectSecurityScope.init)
+        defer { withExtendedLifetime(scopes) {} }
         for url in urls {
             if AudioTrackValidation.validate(url: url) == nil {
                 applyAudioTrack(url: url, sourceDescription: String(localized: "已拖入音频"))
@@ -54,6 +56,7 @@ extension ExportViewModel {
         guard !isBusy else { return }
         stopAudioPreview()
         let previous = selectedAudioFilename
+        projectMusic = nil
         config.audioEnabled = false
         config.audioFilePath = ""
         config.audioVolume = 1
@@ -70,6 +73,7 @@ extension ExportViewModel {
         guard !isBusy else { return }
         stopShutterSoundPreview()
         let previous = selectedShutterSoundFilename
+        projectShutterSound = nil
         config.shutterSoundEnabled = false
         config.shutterSoundCustomFilePath = ""
         config.shutterSoundVolume = 1
@@ -84,6 +88,7 @@ extension ExportViewModel {
 
     func applyAudioTrack(url: URL, sourceDescription: String) {
         stopAudioPreview()
+        let media = ProjectMedia(importing: url)
         if let message = AudioTrackValidation.validate(url: url) {
             audioStatusMessage = message
             config.audioEnabled = false
@@ -92,9 +97,13 @@ extension ExportViewModel {
             return
         }
 
-        config.audioEnabled = true
-        config.audioFilePath = url.path
-        if config.audioVolume <= 0 {
+        let relinking = missingProjectMusic
+        projectMusic = media
+        if !relinking {
+            config.audioEnabled = true
+        }
+        config.audioFilePath = media.url.path
+        if !relinking && config.audioVolume <= 0 {
             config.audioVolume = 1
         }
         audioStatusMessage = String(localized: "音频已就绪：\(url.lastPathComponent)。导出时将附加单轨背景音频。")
@@ -104,6 +113,7 @@ extension ExportViewModel {
 
     func applyShutterSoundTrack(url: URL, sourceDescription: String) {
         stopShutterSoundPreview()
+        let media = ProjectMedia(importing: url)
         if let message = AudioTrackValidation.validate(url: url) {
             shutterSoundStatusMessage = message
             config.shutterSoundEnabled = false
@@ -112,10 +122,14 @@ extension ExportViewModel {
             return
         }
 
-        config.shutterSoundEnabled = true
+        let relinking = missingProjectShutterSound
+        projectShutterSound = media
+        if !relinking {
+            config.shutterSoundEnabled = true
+        }
         config.shutterSoundSource = .custom
-        config.shutterSoundCustomFilePath = url.path
-        if config.shutterSoundVolume <= 0 {
+        config.shutterSoundCustomFilePath = media.url.path
+        if !relinking && config.shutterSoundVolume <= 0 {
             config.shutterSoundVolume = 1
         }
         shutterSoundStatusMessage = String(localized: "快门声音已就绪：\(url.lastPathComponent)。导出时会在每张新照片开始时触发。")
@@ -136,7 +150,9 @@ extension ExportViewModel {
             return false
         }
 
-        if let message = AudioTrackValidation.validate(url: shutterTrack.sourceURL) {
+        if let message = missingProjectShutterSound
+            ? String(localized: "自定义快门声缺失，请重新选择")
+            : AudioTrackValidation.validate(url: shutterTrack.sourceURL) {
             shutterSoundStatusMessage = message
             return false
         }
@@ -186,7 +202,9 @@ extension ExportViewModel {
         }
 
         let url = URL(fileURLWithPath: path)
-        if let message = AudioTrackValidation.validate(url: url) {
+        if let message = missingProjectMusic
+            ? String(localized: "背景音频缺失，请重新选择")
+            : AudioTrackValidation.validate(url: url) {
             audioStatusMessage = message
             return false
         }
@@ -275,7 +293,7 @@ extension ExportViewModel {
         selectedAudioDuration = nil
         audioWaveformSamples = []
 
-        guard config.audioEnabled else { return }
+        guard config.audioEnabled, !missingProjectMusic else { return }
         let path = config.audioFilePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty else { return }
         let url = URL(fileURLWithPath: path)

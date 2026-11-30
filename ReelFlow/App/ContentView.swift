@@ -93,7 +93,7 @@ struct ContentView: View {
     }
 
     @MainActor
-    fileprivate init(viewModel: ExportViewModel, layoutMode: LayoutMode, purchaseStore: PurchaseStore) {
+    init(viewModel: ExportViewModel, layoutMode: LayoutMode, purchaseStore: PurchaseStore) {
         _purchaseStore = ObservedObject(wrappedValue: purchaseStore)
         _viewModel = StateObject(wrappedValue: viewModel)
         self.layoutMode = layoutMode
@@ -116,6 +116,17 @@ struct ContentView: View {
                 applyPreviewModePolicy(for: centerPreviewTab)
                 presentSuccessSheetIfNeeded()
                 requestPreviewRefresh(reason: .onAppear)
+            }
+            .alert(
+                "项目",
+                isPresented: Binding(
+                    get: { viewModel.projectErrorMessage != nil },
+                    set: { if !$0 { viewModel.projectErrorMessage = nil } }
+                )
+            ) {
+                Button("知道了") { viewModel.projectErrorMessage = nil }
+            } message: {
+                Text(viewModel.projectErrorMessage ?? "")
             }
             .alert(item: $viewModel.entitlementAlert) { alert in
                 switch purchaseStore.entitlementState {
@@ -150,6 +161,13 @@ struct ContentView: View {
             }
             .onChange(of: purchaseStore.feedback) { _, feedback in
                 schedulePurchaseFeedbackDismiss(for: feedback)
+            }
+            .onChange(of: viewModel.projectGeneration) { _, _ in
+                successSheetContext = nil
+                expandedPreflightIssueKeys = []
+                selectedAssetURL = viewModel.imageURLs.first
+                selectedAssetURLs = Set(viewModel.imageURLs.prefix(1))
+                requestPreviewRefresh(reason: .imageURLsChanged)
             }
             .onChange(of: viewModel.imageURLs) { _, urls in
                 syncSelectionAfterImageURLsChanged(urls)
@@ -187,10 +205,19 @@ struct ContentView: View {
                     .navigationSplitViewColumnWidth(min: 860, ideal: 1040)
             }
             .navigationSplitViewStyle(.balanced)
-            .navigationTitle(Text(verbatim: "ReelFlow"))
+            .navigationTitle(Text(verbatim: viewModel.projectURL?.deletingPathExtension().lastPathComponent ?? "ReelFlow"))
             .toolbar {
                 ToolbarItem(placement: .automatic) {
                     Menu {
+                        Button(String(localized: "打开项目…")) { viewModel.chooseProjectToOpen() }
+                            .accessibilityIdentifier("open_project")
+                            .disabled(!viewModel.canOpenProject)
+                        Button(String(localized: "保存项目")) { viewModel.saveProjectFromUI() }
+                            .accessibilityIdentifier("save_project")
+                            .disabled(viewModel.isBusy)
+                        Button(String(localized: "项目另存为…")) { viewModel.saveProjectFromUI(saveAs: true) }
+                            .disabled(viewModel.isBusy)
+                        Divider()
                         Button(String(localized: "导入模板")) { viewModel.importTemplate() }
                             .accessibilityIdentifier("secondary_import_template")
                             .disabled(!viewModel.actionAvailability.canImportTemplate)
