@@ -180,6 +180,7 @@ extension ExportViewModel {
         guard canImportImages(appendingCount: appended.count, replacingExisting: false) else { return }
 
         imageURLs.append(contentsOf: appended)
+        reconcileAssetRemovalUndo(afterAppending: appended)
         preflightReport = nil
         ignoredPreflightIssueKeys = []
         preflightIssueFilter = .all

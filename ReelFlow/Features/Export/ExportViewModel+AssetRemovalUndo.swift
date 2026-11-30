@@ -1,19 +1,32 @@
 import Foundation
 
 @MainActor
-final class AssetRemovalUndoTarget {
-    weak var manager: UndoManager?
+final class AssetRemovalUndoHistory {
+    fileprivate struct Entry {
+        weak var action: AssetRemovalUndoAction?
+    }
+
+    fileprivate weak var manager: UndoManager?
+    // UndoManager's registration retains the action. Discarded redo entries drop out of history automatically.
+    fileprivate var entries: [Entry] = []
+}
+
+@MainActor
+private final class AssetRemovalUndoAction {
+    let items: [(index: Int, url: URL)]
+    let urls: Set<URL>
+    let standardizedURLs: Set<URL>
+    var isRestoring = true
+
+    init(items: [(index: Int, url: URL)]) {
+        self.items = items
+        urls = Set(items.map(\.url))
+        standardizedURLs = Set(urls.map(\.standardizedFileURL))
+    }
 }
 
 @MainActor
 extension ExportViewModel {
-    private struct AssetRemoval {
-        let items: [(index: Int, url: URL)]
-
-        var urls: Set<URL> {
-            Set(items.map(\.url))
-        }
-    }
 
     @discardableResult
     func removeImages(
@@ -27,47 +40,80 @@ extension ExportViewModel {
         }
         guard !items.isEmpty else { return false }
 
-        let removal = AssetRemoval(items: items)
-        applyAssetRemoval(removal.urls)
+        let action = AssetRemovalUndoAction(items: items)
+        applyAssetRemoval(action.urls)
 
         if let undoManager {
-            if assetRemovalUndoTarget.manager !== undoManager {
+            let history = assetRemovalUndoHistory
+            if history.manager !== undoManager {
                 invalidateAssetRemovalUndo()
-                assetRemovalUndoTarget.manager = undoManager
+                history.manager = undoManager
             }
-            registerAssetRemovalUndo(removal, restoring: true, onUndoOrRedo: onUndoOrRedo)
+            history.entries.removeAll { $0.action == nil }
+            history.entries.append(.init(action: action))
+            registerAssetRemovalUndo(action, restoring: true, onUndoOrRedo: onUndoOrRedo)
         }
         return true
     }
 
     func invalidateAssetRemovalUndo() {
-        assetRemovalUndoTarget.manager?.removeAllActions(withTarget: assetRemovalUndoTarget)
-        assetRemovalUndoTarget.manager = nil
+        let history = assetRemovalUndoHistory
+        for action in history.entries.compactMap(\.action) {
+            history.manager?.removeAllActions(withTarget: action)
+        }
+        history.entries.removeAll()
+        history.manager = nil
+    }
+
+    func reconcileAssetRemovalUndo(afterAppending appended: [URL]) {
+        let history = assetRemovalUndoHistory
+        guard let manager = history.manager else { return }
+
+        let appendedURLs = Set(appended.map(\.standardizedFileURL))
+        var remainingSlots = photoImportLimit.map { $0 - imageURLs.count } ?? Int.max
+        // Allocate any available slots in the order in which Undo would restore the removals.
+        let remainingEntries = history.entries.reversed().filter { entry in
+            guard let action = entry.action else { return false }
+            guard action.standardizedURLs.isDisjoint(with: appendedURLs),
+                  !action.isRestoring || action.items.count <= remainingSlots else {
+                manager.removeAllActions(withTarget: action)
+                return false
+            }
+            if action.isRestoring {
+                remainingSlots -= action.items.count
+            }
+            return true
+        }
+        history.entries = Array(remainingEntries.reversed())
     }
 
     private func registerAssetRemovalUndo(
-        _ removal: AssetRemoval,
+        _ action: AssetRemovalUndoAction,
         restoring: Bool,
         onUndoOrRedo: @escaping (Bool) -> Void
     ) {
-        guard let manager = assetRemovalUndoTarget.manager else { return }
-        manager.registerUndo(withTarget: assetRemovalUndoTarget) { [weak self] _ in
+        guard let manager = assetRemovalUndoHistory.manager else { return }
+        action.isRestoring = restoring
+        manager.registerUndo(withTarget: action) { [weak self, action] _ in
             guard let self else { return }
             if restoring {
-                let removedURLs = removal.urls
-                var restored = imageURLs.filter { !removedURLs.contains($0) }
-                for (index, url) in removal.items {
+                let existingURLs = Set(imageURLs.map(\.standardizedFileURL))
+                guard action.standardizedURLs.isDisjoint(with: existingURLs),
+                      canImportImages(appendingCount: action.items.count, replacingExisting: false) else { return }
+                var restored = imageURLs
+                for (index, url) in action.items {
                     restored.insert(url, at: min(index, restored.count))
                 }
                 imageURLs = restored
                 refreshAfterAssetRemovalEdit(
-                    message: String(localized: "已恢复 \(removal.items.count) 张素材")
+                    message: String(localized: "已恢复 \(action.items.count) 张素材")
                 )
             } else {
-                applyAssetRemoval(removal.urls)
+                guard action.urls.isSubset(of: Set(imageURLs)) else { return }
+                applyAssetRemoval(action.urls)
             }
             onUndoOrRedo(restoring)
-            registerAssetRemovalUndo(removal, restoring: !restoring, onUndoOrRedo: onUndoOrRedo)
+            registerAssetRemovalUndo(action, restoring: !restoring, onUndoOrRedo: onUndoOrRedo)
         }
         manager.setActionName(String(localized: "删除素材"))
     }

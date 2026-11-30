@@ -53,6 +53,104 @@ struct ExportViewModelAssetEditingTests {
     }
 
     @Test
+    func appendBackToFreeLimitInvalidatesRemovalUndo() throws {
+        let model = ExportViewModel()
+        model.setTimelinePreviewEnabled(false)
+        let originals = (1...PlanLimits.freePhotoLimit).map {
+            URL(fileURLWithPath: "/tmp/original-\($0).png")
+        }
+        model.imageURLs = originals
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+
+        manager.beginUndoGrouping()
+        #expect(model.removeImages([originals[0]], undoManager: manager) { _ in })
+        manager.endUndoGrouping()
+
+        try withImportFixture { newURL in
+            model.appendImages([newURL], source: "测试导入")
+            let expected = Array(originals.dropFirst()) + [newURL]
+            #expect(model.imageURLs == expected)
+            #expect(!manager.canUndo)
+            manager.undo()
+            #expect(model.imageURLs == expected)
+        }
+    }
+
+    @Test
+    func appendKeepsRecentUndoWhenOnlyThatRemovalFits() throws {
+        let model = ExportViewModel()
+        model.setTimelinePreviewEnabled(false)
+        let originals = (1...PlanLimits.freePhotoLimit).map {
+            URL(fileURLWithPath: "/tmp/original-\($0).png")
+        }
+        model.imageURLs = originals
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+
+        for removed in originals.prefix(2) {
+            manager.beginUndoGrouping()
+            #expect(model.removeImages([removed], undoManager: manager) { _ in })
+            manager.endUndoGrouping()
+        }
+
+        try withImportFixture { newURL in
+            model.appendImages([newURL], source: "测试导入")
+            #expect(manager.canUndo)
+            manager.undo()
+            #expect(model.imageURLs == Array(originals.dropFirst()) + [newURL])
+            #expect(!manager.canUndo)
+            #expect(manager.canRedo)
+            manager.redo()
+            #expect(model.imageURLs == Array(originals.dropFirst(2)) + [newURL])
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func reimportedURLDoesNotParticipateInEarlierDeletionHistory(undoFirst: Bool) throws {
+        let model = ExportViewModel()
+        model.setTimelinePreviewEnabled(false)
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+
+        try withImportFixture { imported in
+            model.imageURLs = [imported, assets[0], assets[1]]
+            manager.beginUndoGrouping()
+            #expect(model.removeImages([imported], undoManager: manager) { _ in })
+            manager.endUndoGrouping()
+
+            if undoFirst {
+                manager.undo()
+                #expect(manager.canRedo)
+                model.removeImages([imported])
+            }
+
+            // Different URL spelling for the same file must still invalidate the old action.
+            let alias = imported.deletingLastPathComponent().appendingPathComponent("./" + imported.lastPathComponent)
+            #expect(alias != imported)
+            #expect(alias.standardizedFileURL == imported)
+            model.appendImages([alias, imported], source: "测试导入")
+            let expected = [assets[0], assets[1], imported]
+            #expect(model.imageURLs == expected)
+            #expect(!manager.canUndo)
+            #expect(!manager.canRedo)
+            manager.undo()
+            manager.redo()
+            #expect(model.imageURLs == expected)
+        }
+    }
+
+    private func withImportFixture(_ body: (URL) -> Void) throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let image = folder.appendingPathComponent("append-fixture.png").standardizedFileURL
+        try Data().write(to: image)
+        body(image)
+    }
+
+    @Test
     func projectReplacementClearsOnlyItsOwnAssetRemovalHistory() {
         let firstModel = ExportViewModel()
         let secondModel = ExportViewModel()

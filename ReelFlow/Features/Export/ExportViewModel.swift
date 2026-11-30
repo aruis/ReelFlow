@@ -155,7 +155,7 @@ final class ExportViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     var audioWaveformTask: Task<Void, Never>?
     var lastAudioDurationLookupKey = ""
     var hasUserSelectedOutputURL = false
-    let assetRemovalUndoTarget = AssetRemovalUndoTarget()
+    let assetRemovalUndoHistory = AssetRemovalUndoHistory()
 
     init(
         entitlementState: @escaping @MainActor () -> EntitlementState = { .free },
