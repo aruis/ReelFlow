@@ -145,7 +145,7 @@ extension ExportViewModel {
         stopAudioPreview()
         stopShutterSoundPreview()
         pendingPreviewRequest = nil
-        // The window's asset-removal undo history is invalidated at this successful project switch.
+        invalidateAssetRemovalUndo()
         projectGeneration = UUID()
         projectPhotos = Dictionary(uniqueKeysWithValues: zip(urls, photos))
         imageURLs = urls

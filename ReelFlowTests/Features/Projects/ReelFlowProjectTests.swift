@@ -150,6 +150,11 @@ struct ReelFlowProjectTests {
         free.imageURLs = [directory.appendingPathComponent("current.png")]
         try free.saveProject(to: currentProject)
         let originalIDs = free.assetIDs
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        manager.beginUndoGrouping()
+        #expect(free.removeImages(Set(free.imageURLs), undoManager: manager) { _ in })
+        manager.endUndoGrouping()
         let originalGeneration = free.projectGeneration
 
         #expect(throws: DecodingError.self) {
@@ -162,7 +167,10 @@ struct ReelFlowProjectTests {
         let accepted = try free.openProject(at: overLimit)
         #expect(!accepted)
         #expect(free.entitlementAlert != nil)
+        #expect(manager.canUndo)
+        manager.undo()
         #expect(free.assetIDs == originalIDs)
+        #expect(manager.canRedo)
         #expect(free.projectGeneration == originalGeneration)
         #expect(free.projectURL == currentProject)
 
@@ -172,6 +180,8 @@ struct ReelFlowProjectTests {
         let switched = try free.openProject(at: validProject)
         #expect(switched)
         #expect(free.projectGeneration != originalGeneration)
+        #expect(!manager.canRedo)
+        #expect(!manager.canUndo)
     }
 
     @Test

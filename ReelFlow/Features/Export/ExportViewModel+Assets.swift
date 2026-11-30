@@ -16,6 +16,7 @@ extension ExportViewModel {
         let selected = normalizedImageURLs(from: panel.urls)
         guard canImportImages(appendingCount: selected.count, replacingExisting: true) else { return }
 
+        invalidateAssetRemovalUndo()
         imageURLs = selected
         previewImage = nil
         previewSecond = 0
@@ -85,14 +86,21 @@ extension ExportViewModel {
 
     func removeImages(_ urls: [URL]) {
         guard !isBusy else { return }
-        let targets = Set(urls)
-        guard !targets.isEmpty else { return }
+        applyAssetRemoval(Set(urls))
+    }
 
+    func applyAssetRemoval(_ targets: Set<URL>) {
         let remaining = imageURLs.filter { !targets.contains($0) }
         guard remaining.count != imageURLs.count else { return }
 
         imageURLs = remaining
         removeAssetIssueMarkers(for: targets)
+        refreshAfterAssetRemovalEdit(
+            message: String(localized: "已删除 \(targets.count) 张素材")
+        )
+    }
+
+    func refreshAfterAssetRemovalEdit(message: String) {
         preflightReport = nil
         ignoredPreflightIssueKeys = []
         preflightIssueFilter = .all
@@ -111,23 +119,24 @@ extension ExportViewModel {
         previewSecond = min(previewSecond, previewMaxSecond)
         previewStatusMessage = String(localized: "素材已更新，请生成预览")
         previewErrorMessage = nil
-        workflow.setIdleMessage(String(localized: "已删除 \(targets.count) 张素材"))
+        workflow.setIdleMessage(message)
 
         if isSettingsValid {
             generatePreview()
         }
     }
 
-    func reorderImage(from source: URL, to target: URL) {
-        guard !isBusy else { return }
-        guard source != target else { return }
-        guard let sourceIndex = imageURLs.firstIndex(of: source),
-              let targetIndex = imageURLs.firstIndex(of: target) else { return }
+    @discardableResult
+    func reorderImage(_ source: URL, toInsertionIndex insertionIndex: Int) -> Bool {
+        guard !isBusy, fileListFilter == .all,
+              (0...imageURLs.count).contains(insertionIndex),
+              let sourceIndex = imageURLs.firstIndex(of: source) else { return false }
 
+        let destination = insertionIndex > sourceIndex ? insertionIndex - 1 : insertionIndex
+        guard destination != sourceIndex else { return false }
         var reordered = imageURLs
         let moving = reordered.remove(at: sourceIndex)
-        let insertIndex = sourceIndex < targetIndex ? targetIndex - 1 : targetIndex
-        reordered.insert(moving, at: insertIndex)
+        reordered.insert(moving, at: destination)
         imageURLs = reordered
 
         preflightReport = nil
@@ -140,6 +149,7 @@ extension ExportViewModel {
         previewStatusMessage = String(localized: "素材顺序已更新，请生成预览")
         previewErrorMessage = nil
         workflow.setIdleMessage(String(localized: "已调整素材顺序"))
+        return true
     }
 
 

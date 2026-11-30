@@ -1132,6 +1132,16 @@
         }
       }
     },
+    "删除素材" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete Assets"
+          }
+        }
+      }
+    },
     "动效" : {
       "localizations" : {
         "en" : {
@@ -2040,6 +2050,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已删除: %@"
+          }
+        }
+      }
+    },
+    "已恢复 %lld 张素材" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld assets restored"
           }
         }
       }

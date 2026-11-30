@@ -76,6 +76,11 @@ extension ExportViewModel {
             previewImage = PlaceholderImageFactory.makeSolidImage(size: CGSize(width: 320, height: 180))
             previewStatusMessage = String(localized: "测试场景：预览已就绪")
             workflow.setIdleMessage(String(localized: "测试场景：可直接导出"))
+        case "asset_reorder", "asset_removal":
+            let assetCount = scenario == "asset_reorder" ? 3 : 9
+            imageURLs = (1...assetCount).map { URL(fileURLWithPath: "/tmp/reelflow-sidebar-asset-\($0).jpg") }
+            config.audioEnabled = true
+            config.audioFilePath = ""
         case "preflight_navigation":
             imageURLs = [
                 URL(fileURLWithPath: "/tmp/plain-sample.jpg"),

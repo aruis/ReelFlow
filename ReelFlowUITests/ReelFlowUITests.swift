@@ -182,6 +182,81 @@ final class ReelFlowUITests: XCTestCase {
         XCTAssertEqual(reviewIssue.value as? String, "selected")
     }
 
+    private func sidebarAsset(_ app: XCUIApplication, _ number: Int) -> XCUIElement {
+        elementByIdentifier(app, id: "asset_card_reelflow_sidebar_asset_\(number)_jpg")
+    }
+
+    @MainActor
+    func testSidebarDragReordersOnDropAndDiscardsOutsideDrop() {
+        let app = makeApp()
+        app.launchArguments += ["-ui-test-scenario", "asset_reorder"]
+        app.launch()
+        let first = sidebarAsset(app, 1)
+        let second = sidebarAsset(app, 2)
+        let third = sidebarAsset(app, 3)
+        XCTAssertTrue(third.waitForExistence(timeout: uiTimeout))
+
+        func drag(_ source: XCUIElement, to target: XCUICoordinate) {
+            source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.25, thenDragTo: target)
+        }
+        func coordinate(_ asset: XCUIElement, y: CGFloat) -> XCUICoordinate {
+            asset.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y))
+        }
+        func expectOrder(_ leading: XCUIElement, _ middle: XCUIElement, _ trailing: XCUIElement) {
+            let aligned = NSPredicate { _, _ in
+                leading.frame.midY < middle.frame.midY && middle.frame.midY < trailing.frame.midY
+            }
+            expectation(for: aligned, evaluatedWith: app)
+            waitForExpectations(timeout: uiTimeout)
+        }
+
+        expectOrder(first, second, third)
+        drag(first, to: coordinate(second, y: 0.8))
+        expectOrder(second, first, third)
+        drag(second, to: coordinate(third, y: 0.8))
+        expectOrder(first, third, second)
+        drag(second, to: coordinate(first, y: 0.2))
+        expectOrder(second, first, third)
+        drag(second, to: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.2)))
+        expectOrder(second, first, third)
+    }
+
+    @MainActor
+    func testSidebarCommandZRestoresSingleAndNonconsecutiveSelection() {
+        let app = makeApp(language: .english)
+        app.launchArguments += ["-ui-test-scenario", "asset_removal"]
+        app.launch()
+        let second = sidebarAsset(app, 2)
+        let fifth = sidebarAsset(app, 5)
+        let ninth = sidebarAsset(app, 9)
+        XCTAssertTrue(second.waitForExistence(timeout: uiTimeout))
+
+        second.click()
+        app.typeKey(.delete, modifierFlags: [])
+        XCTAssertTrue(second.waitForNonExistence(timeout: uiTimeout))
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertTrue(second.waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(["selected", "focused"].contains(second.value as? String))
+
+        let scrollView = app.scrollViews["asset_grid_scroll"]
+        scrollView.scroll(byDeltaX: 0, deltaY: -400)
+        XCUIElement.perform(withKeyModifiers: .command) { fifth.click() }
+        scrollView.scroll(byDeltaX: 0, deltaY: -600)
+        XCUIElement.perform(withKeyModifiers: .command) { ninth.click() }
+        XCTAssertTrue(["selected", "focused"].contains(ninth.value as? String))
+        app.typeKey(.delete, modifierFlags: [])
+        XCTAssertTrue(ninth.waitForNonExistence(timeout: uiTimeout))
+
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertTrue(ninth.waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(["selected", "focused"].contains(ninth.value as? String))
+        scrollView.scroll(byDeltaX: 0, deltaY: 400)
+        XCTAssertTrue(["selected", "focused"].contains(fifth.value as? String))
+        scrollView.scroll(byDeltaX: 0, deltaY: 600)
+        XCTAssertTrue(["selected", "focused"].contains(second.value as? String))
+    }
+
     @MainActor
     func testLaunchPerformance() throws {
         // This measures how long it takes to launch your application.

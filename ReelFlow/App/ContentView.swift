@@ -55,7 +55,6 @@ struct ContentView: View {
     @State var singlePreviewDebounceTask: Task<Void, Never>?
     @State var isAssetDropTarget = false
     @State var isAudioDropTarget = false
-    @State var draggingAssetURL: URL?
     @State var expandedPreflightIssueKeys: Set<String> = []
     @State var ignoredIssuesExpanded = false
     @State var ignoredIssueSearchText = ""

@@ -11,18 +11,19 @@ struct AssetSidebarPanel: View {
 
     private struct SidebarGridLayout {
         let columns: [GridItem]
-        let cardHeight: CGFloat
+        let dropLayout: AssetGridDropLayout
         let thumbnailHeight: CGFloat
         let fileNameLineLimit: Int
     }
 
+    @Environment(\.undoManager) private var undoManager
     @ObservedObject var viewModel: ExportViewModel
     @Binding var selectedAssetURL: URL?
     @Binding var selectedAssetURLs: Set<URL>
     @Binding var isAssetDropTarget: Bool
-    @Binding var draggingAssetURL: URL?
     let planPresentationState: PlanPresentationState
-    @State private var localKeyMonitor: Any?
+    @State private var reorderDrag: AssetReorderDrag?
+    @State private var insertionIndex: Int?
     @State private var focusedAssetURL: URL?
     private let sidebarGridSpacing: CGFloat = 10
     private let sidebarGridPadding: CGFloat = 12
@@ -37,24 +38,7 @@ struct AssetSidebarPanel: View {
                 } else {
                     GeometryReader { geometry in
                         let layout = sidebarGridLayout(for: geometry.size.width)
-
-                        ScrollView {
-                            LazyVGrid(
-                                columns: layout.columns,
-                                spacing: sidebarGridSpacing
-                            ) {
-                                ForEach(sidebarFilteredAssets, id: \.self) { url in
-                                    assetThumbnailItem(
-                                        url: url,
-                                        cardHeight: layout.cardHeight,
-                                        thumbnailHeight: layout.thumbnailHeight,
-                                        fileNameLineLimit: layout.fileNameLineLimit
-                                    )
-                                        .id(url)
-                                }
-                            }
-                            .padding(sidebarGridPadding)
-                        }
+                        assetScrollView(layout: layout, viewportHeight: geometry.size.height)
                     }
                 }
             }
@@ -69,14 +53,75 @@ struct AssetSidebarPanel: View {
         .background(isAssetDropTarget ? Color.accentColor.opacity(0.12) : Color.clear)
         .animation(.easeInOut(duration: 0.12), value: isAssetDropTarget)
         .onDrop(of: [UTType.fileURL], isTargeted: $isAssetDropTarget, perform: handleAssetDrop(providers:))
-        .onDeleteCommand(perform: deleteSelectedAsset)
-        .onAppear(perform: installKeyMonitor)
-        .onDisappear(perform: removeKeyMonitor)
+        .onDeleteCommand { deleteSelectedAsset() }
+        .background {
+            AssetSidebarKeyMonitor(onKeyDown: handleKeyDown)
+                .allowsHitTesting(false)
+        }
+        .onChange(of: viewModel.imageURLs) { _, _ in clearReorderDrag() }
+        .onChange(of: canReorderAssets) { _, enabled in
+            if !enabled { clearReorderDrag() }
+        }
+        .onDisappear(perform: clearReorderDrag)
         .safeAreaInset(edge: .bottom) {
             if shouldShowAssetBottomBar {
                 assetBottomBar
             }
         }
+    }
+
+    private func assetScrollView(layout: SidebarGridLayout, viewportHeight: CGFloat) -> some View {
+        let urls = sidebarFilteredAssets
+        let dropLayout = layout.dropLayout
+        return ScrollView {
+            LazyVGrid(columns: layout.columns, spacing: sidebarGridSpacing) {
+                ForEach(urls, id: \.self) { url in
+                    assetThumbnailItem(
+                        url: url,
+                        cardHeight: dropLayout.itemHeight,
+                        thumbnailHeight: layout.thumbnailHeight,
+                        fileNameLineLimit: layout.fileNameLineLimit
+                    )
+                    .id(url)
+                }
+            }
+            .padding(sidebarGridPadding)
+            .frame(minHeight: viewportHeight, alignment: .top)
+            .contentShape(Rectangle())
+            .overlay(alignment: .topLeading) {
+                if let insertionIndex {
+                    let marker = dropLayout.markerFrame(at: insertionIndex)
+                    Capsule()
+                        .fill(Color.accentColor)
+                        .frame(width: marker.width, height: marker.height)
+                        .offset(x: marker.minX, y: marker.minY)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .onDrop(
+                of: [AssetReorderDrag.typeIdentifier],
+                delegate: AssetReorderDropDelegate(
+                    layout: dropLayout,
+                    assets: urls,
+                    drag: $reorderDrag,
+                    insertionIndex: $insertionIndex,
+                    canReorder: canReorderAssets
+                ) { source, destination in
+                    guard canReorderAssets, viewModel.imageURLs == urls,
+                          viewModel.reorderImage(source, toInsertionIndex: destination) else { return }
+                    selectedAssetURL = source
+                    selectedAssetURLs = [source]
+                }
+            )
+            .accessibilityElement(children: .contain)
+        }
+        .accessibilityIdentifier("asset_grid_scroll")
+    }
+
+    private func clearReorderDrag() {
+        reorderDrag = nil
+        insertionIndex = nil
     }
 
     private var emptyAssetDropView: some View {
@@ -236,7 +281,7 @@ struct AssetSidebarPanel: View {
         let hasFailure = viewModel.hasAssetFailure(url)
         let isMustFix = tags.contains(String(localized: "必须修复"))
         let isSelected = selectedAssetURLs.contains(url)
-        let isFocused = focusedAssetURL == url
+        let isFocused = isSelected && focusedAssetURL == url
 
         return VStack(alignment: .leading, spacing: 4) {
             ZStack(alignment: .topTrailing) {
@@ -288,6 +333,8 @@ struct AssetSidebarPanel: View {
         .frame(height: cardHeight, alignment: .top)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .clipped()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: fileName))
         .accessibilityIdentifier("asset_card_\(accessibilityToken(for: fileName))")
         .accessibilityValue(Text(verbatim: isFocused ? "focused" : (isSelected ? "selected" : "idle")))
         .onTapGesture {
@@ -302,35 +349,47 @@ struct AssetSidebarPanel: View {
             }
             .disabled(viewModel.isBusy)
             Button("删除") {
-                selectedAssetURLs = [url]
-                deleteSelectedAsset()
+                deleteSelectedAsset(targets: isSelected ? selectedAssetURLs : [url])
             }
         }
         .onDrag {
-            draggingAssetURL = url
-            return NSItemProvider(object: NSString(string: url.absoluteString))
+            guard canReorderAssets else { return NSItemProvider() }
+            let drag = AssetReorderDrag(source: url)
+            insertionIndex = nil
+            reorderDrag = drag
+            return drag.itemProvider()
         }
-        .onDrop(
-            of: [.text],
-            delegate: AssetReorderDropDelegate(
-                destination: url,
-                dragging: $draggingAssetURL,
-                canReorder: canReorderAssets
-            ) { source, target in
-                viewModel.reorderImage(from: source, to: target)
-                selectedAssetURL = source
-                selectedAssetURLs = [source]
-            }
-        )
         .help(assetTagLine(url: url, issueTags: tags))
     }
 
-    private func deleteSelectedAsset() {
-        let targets = selectedAssetURLs.isEmpty ? Set(selectedAssetURL.map { [$0] } ?? []) : selectedAssetURLs
-        guard !targets.isEmpty else { return }
-        viewModel.removeImages(Array(targets))
-        selectedAssetURLs = []
-        selectedAssetURL = sidebarFilteredAssets.first
+    private func deleteSelectedAsset(targets: Set<URL>? = nil) {
+        let previousSelection = selectedAssetURLs
+        let previousPrimary = selectedAssetURL
+        let defaultTargets = previousSelection.isEmpty ? Set(previousPrimary.map { [$0] } ?? []) : previousSelection
+        let removalTargets = targets ?? defaultTargets
+
+        let selection = $selectedAssetURLs
+        let primary = $selectedAssetURL
+        let updateSelectionAfterRemoval = { [weak viewModel] in
+            guard let viewModel else { return }
+            let remaining = selection.wrappedValue.subtracting(removalTargets)
+            selection.wrappedValue = remaining
+            if let current = primary.wrappedValue, viewModel.imageURLs.contains(current) { return }
+            primary.wrappedValue = viewModel.imageURLs.first(where: remaining.contains)
+                ?? (viewModel.fileListFilter == .all
+                    ? viewModel.imageURLs.first
+                    : viewModel.filteredImageURLsForDisplay.first)
+        }
+        guard viewModel.removeImages(removalTargets, undoManager: undoManager, onUndoOrRedo: { restoring in
+            if restoring {
+                selection.wrappedValue = previousSelection
+                primary.wrappedValue = previousPrimary
+            } else {
+                updateSelectionAfterRemoval()
+            }
+        }) else { return }
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        updateSelectionAfterRemoval()
     }
 
     private func handleAssetDrop(providers: [NSItemProvider]) -> Bool {
@@ -371,7 +430,7 @@ struct AssetSidebarPanel: View {
     }
 
     private var canReorderAssets: Bool {
-        viewModel.fileListFilter == .all && selectedAssetURLs.count <= 1
+        viewModel.fileListFilter == .all && selectedAssetURLs.count <= 1 && !viewModel.isBusy
     }
 
     private func sidebarGridLayout(for availableWidth: CGFloat) -> SidebarGridLayout {
@@ -390,7 +449,13 @@ struct AssetSidebarPanel: View {
                 repeating: GridItem(.fixed(itemWidth), spacing: sidebarGridSpacing),
                 count: columnCount
             ),
-            cardHeight: usesTwoColumns ? 104 : 132,
+            dropLayout: AssetGridDropLayout(
+                columns: columnCount,
+                itemWidth: itemWidth,
+                itemHeight: usesTwoColumns ? 104 : 132,
+                spacing: sidebarGridSpacing,
+                padding: sidebarGridPadding
+            ),
             thumbnailHeight: usesTwoColumns ? 72 : 94,
             fileNameLineLimit: usesTwoColumns ? 1 : 2
         )
@@ -474,7 +539,9 @@ struct AssetSidebarPanel: View {
     }
 
     private func handleAssetTap(_ url: URL) {
-        if NSEvent.modifierFlags.contains(.command) {
+        let modifierFlags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        if modifierFlags.contains(.command) {
             if selectedAssetURLs.contains(url) {
                 selectedAssetURLs.remove(url)
                 if selectedAssetURL == url {
@@ -509,21 +576,11 @@ struct AssetSidebarPanel: View {
         selectedAssetURL = sidebarFilteredAssets.first
     }
 
-    private func installKeyMonitor() {
-        guard localKeyMonitor == nil else { return }
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
-            handleKeyDown(event)
-        }
-    }
-
-    private func removeKeyMonitor() {
-        guard let localKeyMonitor else { return }
-        NSEvent.removeMonitor(localKeyMonitor)
-        self.localKeyMonitor = nil
-    }
-
     private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
-        guard shouldHandleGlobalShortcut else { return event }
+        if event.keyCode == 53, reorderDrag != nil {
+            clearReorderDrag()
+        }
+        guard !(event.window?.firstResponder is NSTextView) else { return event }
 
         let characters = event.charactersIgnoringModifiers ?? ""
         let commandPressed = event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command)
@@ -540,11 +597,6 @@ struct AssetSidebarPanel: View {
         }
 
         return event
-    }
-
-    private var shouldHandleGlobalShortcut: Bool {
-        guard let responder = NSApp.keyWindow?.firstResponder else { return true }
-        return !(responder is NSTextView)
     }
 
     private func accessibilityToken(for value: String) -> String {

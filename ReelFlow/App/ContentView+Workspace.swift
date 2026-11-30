@@ -24,7 +24,6 @@ extension ContentView {
             selectedAssetURL: $selectedAssetURL,
             selectedAssetURLs: $selectedAssetURLs,
             isAssetDropTarget: $isAssetDropTarget,
-            draggingAssetURL: $draggingAssetURL,
             planPresentationState: sidebarPlanPresentationState
         )
     }
