@@ -65,6 +65,11 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
               !visibleRect.isEmpty, !bounds.isEmpty else { return false }
         return true
     }
+    var displayMaxDimension: CGFloat {
+        let scale = window?.backingScaleFactor ?? 1
+        return max(bounds.width, bounds.height) * scale
+    }
+
     var reportsPresentation: Bool { metalView != nil }
     private var still: CGImage?
     private var restingImage: CGImage?
@@ -125,8 +130,8 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
 
     override func layout() {
         super.layout()
-        metalView?.frame = bounds
-        restingView.frame = bounds
+        if let metalView, metalView.frame != bounds { metalView.frame = bounds }
+        if restingView.frame != bounds { restingView.frame = bounds }
         displayRestingImage()
     }
 
@@ -216,6 +221,11 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
             Task { @MainActor [weak self] in
                 guard let self, presentationGeneration == submission.generation else { return }
                 lastResult = result
+                #if DEBUG
+                if time == nil {
+                    TimelinePreviewDiagnostics.reportDeliveryIssue("submission=\(submission.id) \(presentationState)")
+                }
+                #endif
                 if submission.revision == revision, time != nil, submission.id > lastPresentedSubmission {
                     lastPresentedSubmission = submission.id
                     hasPresentedMetalFrame = true

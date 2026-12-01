@@ -6,7 +6,8 @@ import Foundation
 @MainActor
 final class TimelinePlayback: ObservableObject {
     @Published private(set) var isPlaying = false
-    @Published private(set) var cursor: TimeInterval?
+    private(set) var cursor: TimeInterval?
+    private var cursorPublishedAt: TimeInterval = 0
     weak var surface: TimelinePreviewView?
 
     private(set) var renderer: TimelinePreviewRenderer?
@@ -104,6 +105,7 @@ final class TimelinePlayback: ObservableObject {
         let selectedFrame = frames.index(at: second)
         let start = second >= frames.duration ? 0 : selectedFrame
         cursor = frames.second(for: start)
+        cursorPublishedAt = 0
         isPlaying = true
 
         let audioTask = self.audioTask
@@ -137,8 +139,9 @@ final class TimelinePlayback: ObservableObject {
         let frames = renderer.frames
         let startSecond = frames.second(for: start)
         let audioStart = CMTime(value: Int64(start), timescale: frames.fps)
+        let resolutionCeiling = min(highResolution, max(lowResolution, surface?.displayMaxDimension ?? highResolution))
         let firstFrame = audioTask == nil ? min(start + 1, frames.count - 1) : start
-        let initial = try await renderer.frame(firstFrame, maxDimension: highResolution)
+        let initial = try await renderer.frame(firstFrame, maxDimension: resolutionCeiling)
         await prefetch(around: firstFrame, in: renderer)
         let player: AVPlayer?
         do {
@@ -172,7 +175,7 @@ final class TimelinePlayback: ObservableObject {
             )
         }
         if firstFrame > start {
-            cursor = firstSecond
+            updateCursor(firstSecond, presentedAt: firstHost)
             TimelinePreviewDiagnostics.didPresent(
                 frame: firstFrame, mediaTime: firstSecond, presentedAt: firstPresentation.time,
                 targetHost: firstHost, requestedAt: requestedAt, startFrame: start,
@@ -191,8 +194,18 @@ final class TimelinePlayback: ObservableObject {
             let index = max(lastRequested + 1, frames.index(at: currentSecond))
             let mediaTime = frames.second(for: index)
             let targetHost = startHost + mediaTime - startSecond
-            let resolution = delivery.lateFrames >= 3 ? lowResolution : highResolution
+            if delivery.lateFrames >= 3 { delivery.reducedResolution = true }
+            let resolution = delivery.reducedResolution ? lowResolution : resolutionCeiling
+            #if DEBUG
+            let renderStarted = CACurrentMediaTime()
+            #endif
             let image = try await renderer.frame(index, maxDimension: resolution)
+            #if DEBUG
+            let renderElapsed = CACurrentMediaTime() - renderStarted
+            if renderElapsed > 1.5 * framePeriod {
+                TimelinePreviewDiagnostics.reportSlowRender(frame: index, duration: renderElapsed)
+            }
+            #endif
             // Leave work queued ahead of the display refresh. A slow drawable
             // callback must not prevent preparation of the next media sample.
             let delay = targetHost - CACurrentMediaTime() - min(framePeriod, 0.025)
@@ -206,7 +219,7 @@ final class TimelinePlayback: ObservableObject {
                     delivery.lateFrames = 0
                 }
                 displayedFrame = image
-                cursor = mediaTime
+                updateCursor(mediaTime, presentedAt: presentedAt ?? CACurrentMediaTime())
                 TimelinePreviewDiagnostics.didPresent(
                     frame: index, mediaTime: mediaTime, presentedAt: presentedAt, targetHost: targetHost,
                     requestedAt: requestedAt, startFrame: start, firstAdvance: delivery.lastPresented == start,
@@ -239,6 +252,9 @@ final class TimelinePlayback: ObservableObject {
                     }) { break }
                     if CACurrentMediaTime() >= deadline {
                         delivery.lateFrames += 1
+                        #if DEBUG
+                        TimelinePreviewDiagnostics.reportDeliveryIssue("sample=\(index) pending-deadline \(surface.presentationState)")
+                        #endif
                         break
                     }
                     try await Task.sleep(for: .milliseconds(2))
@@ -249,6 +265,16 @@ final class TimelinePlayback: ObservableObject {
         }
         let remaining = startHost + frames.duration - startSecond - CACurrentMediaTime()
         if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
+    }
+
+    private func updateCursor(_ second: TimeInterval, presentedAt: TimeInterval) {
+        // Keep an exact position for pause and seek without making SwiftUI
+        // lay out the workspace on each Metal presentation callback.
+        if presentedAt - cursorPublishedAt >= 0.08 {
+            objectWillChange.send()
+            cursorPublishedAt = presentedAt
+        }
+        cursor = second
     }
 
     private func prefetch(around frame: Int, in renderer: TimelinePreviewRenderer) async {
@@ -306,6 +332,7 @@ final class TimelinePlayback: ObservableObject {
         var active = true
         var lastPresented: Int
         var lateFrames = 0
+        var reducedResolution = false
 
         init(lastPresented: Int) {
             self.lastPresented = lastPresented

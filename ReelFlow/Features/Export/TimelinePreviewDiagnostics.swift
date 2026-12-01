@@ -89,6 +89,16 @@ enum TimelinePreviewDiagnostics {
         write("timeline-verification group=last-frame first=\(final) last=\(final)")
     }
 
+    static func reportSlowRender(frame: Int, duration: TimeInterval) {
+        if traceFrames {
+            write(String(format: "timeline-preview slow-render=%d elapsed_ms=%.3f", frame, duration * 1000))
+        }
+    }
+
+    static func reportDeliveryIssue(_ details: String) {
+        if traceFrames { write("timeline-preview delivery-issue \(details)") }
+    }
+
     static func reportPresentationTimeout(frame: Int, details: String) {
         if trace { write("timeline-preview timeout-frame=\(frame) \(details)") }
     }
