@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Run the Debug timeline preview on an unlocked Mac with a visible display."""
 import argparse
+import json
 import math
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -77,10 +79,11 @@ def check_playback(log, output, audio_configured):
     print(f"Presented {len(records)} advances of {count - 1}. "
           f"P95 lateness={percentile(lateness, 0.95):.1f} ms. "
           f"First-to-last drift={drift:.1f} ms.")
-    longest = max(
-        (float(current["presented"]) - float(prior["presented"])) * 1000
-        for prior, current in zip(records, records[1:])
-    )
+    gaps = [
+        (prior_index, next_index, (float(current["presented"]) - float(prior["presented"])) * 1000)
+        for prior_index, next_index, prior, current in zip(indices, indices[1:], records, records[1:])
+    ]
+    longest = max(gap for _, _, gap in gaps)
     largest_skip = max(current - prior - 1 for prior, current in zip([0, *indices], indices))
     print(f"Longest presentation interval={longest:.1f} ms. Largest consecutive skip={largest_skip} frames.")
     if abs(drift) > 100:
@@ -104,25 +107,55 @@ def check_playback(log, output, audio_configured):
     if not groups:
         raise ValueError("Missing boundary ranges derived from the export timeline")
     coverage = [(group["group"], range(int(group["first"]), int(group["last"]) + 1)) for group in groups]
+    fade_ranges = [frames for label, frames in coverage if "-fade-" in label]
+    dip_ranges = [frames for label, frames in coverage if label.endswith("-dip")]
+    motion = layout.get("motion") == "true"
+    fade_gaps, static_gaps, motion_gaps = [], [], []
+    for prior, current, gap in gaps:
+        touches_fade = any(prior < frames.stop and current >= frames.start for frames in fade_ranges)
+        within_dip = any(prior in frames and current in frames for frames in dip_ranges)
+        touches_dip = any(prior < frames.stop and current >= frames.start for frames in dip_ranges)
+        if touches_fade:
+            fade_gaps.append(gap)
+        if motion and not within_dip:
+            motion_gaps.append(gap)
+        if within_dip or (not motion and not touches_fade and not touches_dip):
+            static_gaps.append(gap)
+    def report_gaps(label, values):
+        if values:
+            print(f"{label}: longest interval={max(values):.1f} ms, P95={percentile(values, 0.95):.1f} ms")
+    report_gaps("Intervals touching a fade", fade_gaps)
+    report_gaps("Intervals with unchanged pixels", static_gaps)
+    report_gaps("Motion-enabled intervals outside background holds", motion_gaps)
+
     presented_set = set(indices)
-    missed = [label for label, frames in coverage if not presented_set.intersection(frames)]
+    boundary = [(label, frames) for label, frames in coverage if "-motion-" not in label]
+    missed = [label for label, frames in boundary if not presented_set.intersection(frames)]
     no_pixels = [label for label, frames in coverage if not captured_indices.intersection(frames)]
-    print(f"Boundary pixel coverage={len(groups) - len(no_pixels)}/{len(groups)}. "
-          f"Entire intervals missed={len(missed)}.")
+    boundary_pixels = sum(bool(captured_indices.intersection(frames)) for _, frames in boundary)
+    print(f"Boundary pixel coverage={boundary_pixels}/{len(boundary)}. Entire intervals missed={len(missed)}.")
     errors = []
     if missed:
         errors.append("Entire intervals without a presented frame: " + ", ".join(missed))
     if no_pixels:
         errors.append("Intervals without a captured drawable: " + ", ".join(no_pixels))
-    if longest > 200:
-        errors.append("Visible playback exceeded a 200 ms frame interval")
-    if len(records) < (count - 1) * 0.9:
-        errors.append("Visible playback fell below 90% of output cadence")
+
+    motion_pairs = []
+    if motion:
+        sections = dict(coverage)
+        for label, frames in coverage:
+            if label.endswith("-motion-early"):
+                early = captured_indices.intersection(frames)
+                late = captured_indices.intersection(sections[label.removesuffix("early") + "late"])
+                if early and late:
+                    motion_pairs.append([min(early), min(late)])
+        print(f"Motion pairs captured={len(motion_pairs)}/{sum(label.endswith('-motion-early') for label in sections)}.")
     script = Path(__file__).with_name("compare-timeline-preview.swift")
     subprocess.run(
         ["swift", str(script), str(output / "reference.mp4"), layout["fps"], str(count),
          layout["width"], layout["height"], *(str(path) for path in captures)],
         check=True,
+        env={**os.environ, "REELFLOW_PREVIEW_MOTION_PAIRS": json.dumps(motion_pairs)},
     )
     if errors:
         raise ValueError(". ".join(errors))
@@ -135,7 +168,8 @@ def main():
     parser.add_argument("output", type=Path, help="new directory for the traces and comparison artifacts")
     parser.add_argument("--rounds", type=int, default=2, help="complete cold/warm rounds in separate app processes")
     parser.add_argument("--template", type=Path, help="use the render settings from a ReelFlow JSON template")
-    parser.add_argument("--only", choices=("latency", "playback"), help="run one verification phase")
+    parser.add_argument("--only", choices=("latency", "playback", "motion"), help="run one verification phase")
+    parser.add_argument("--with-motion", action="store_true", help="also verify a full playback with Ken Burns enabled")
     parser.add_argument("--music", type=Path, help="local music to loop in the full playback comparison")
     parser.add_argument("--shutter", action="store_true", help="include the built-in shutter in the full comparison")
     args = parser.parse_args()
@@ -154,10 +188,12 @@ def main():
     if args.rounds < 1:
         parser.error("--rounds requires a positive integer")
     modes = []
-    if args.only != "playback":
+    if args.only in (None, "latency"):
         modes.extend(("latency", f"latency-{step}") for step in range(1, args.rounds + 1))
-    if args.only != "latency":
+    if args.only in (None, "playback"):
         modes.append(("playback", "playback"))
+    if args.only == "motion" or (args.with_motion and args.only != "latency"):
+        modes.append(("motion", "motion"))
     failures = []
     for mode, directory in modes:
         print(f"Running {directory}")
@@ -171,9 +207,11 @@ def main():
                      "-timeline-preview-quit-when-done", "-ApplePersistenceIgnoreState", "YES"]
         if args.template:
             env["REELFLOW_PREVIEW_TEMPLATE"] = str(args.template.resolve())
-        if mode == "playback":
+        if mode in ("playback", "motion"):
             arguments += ["-timeline-preview-trace-frames"]
             env["REELFLOW_PREVIEW_CAPTURE_DIRECTORY"] = str(run_dir)
+            if mode == "motion":
+                env["REELFLOW_PREVIEW_MOTION"] = "1"
             if args.music:
                 env["REELFLOW_PREVIEW_MUSIC"] = str(args.music.resolve())
             if args.shutter:

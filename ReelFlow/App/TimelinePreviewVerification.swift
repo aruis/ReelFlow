@@ -76,6 +76,9 @@ extension ContentView {
                 } else {
                     viewModel.config.platePlacement = .canvasBottom
                 }
+                if environment["REELFLOW_PREVIEW_MOTION"] == "1" {
+                    viewModel.config.enableKenBurns = true
+                }
                 viewModel.config.audioEnabled = false
                 if let music = environment["REELFLOW_PREVIEW_MUSIC"] {
                     viewModel.config.audioEnabled = true
@@ -91,11 +94,11 @@ extension ContentView {
                 let timeline = TimelineEngine(itemCount: photos.count, settings: settings)
                 let frames = TimelineFrames(timeline: timeline, fps: settings.fps)
                 TimelinePreviewDiagnostics.write(
-                    "timeline-verification layout width=\(Int(settings.outputSize.width)) height=\(Int(settings.outputSize.height)) fps=\(frames.fps) frames=\(frames.count) duration=\(frames.duration) nominal=\(timeline.totalDuration) plate=\(settings.plate.placement.rawValue) watermark=\(settings.watermark != nil) audio=\(settings.audioTrack != nil || settings.shutterSoundTrack != nil)"
+                    "timeline-verification layout width=\(Int(settings.outputSize.width)) height=\(Int(settings.outputSize.height)) fps=\(frames.fps) frames=\(frames.count) duration=\(frames.duration) nominal=\(timeline.totalDuration) plate=\(settings.plate.placement.rawValue) watermark=\(settings.watermark != nil) motion=\(settings.enableKenBurns) audio=\(settings.audioTrack != nil || settings.shutterSoundTrack != nil)"
                 )
 
                 if ProcessInfo.processInfo.arguments.contains("-timeline-preview-trace-frames") {
-                    TimelinePreviewDiagnostics.setCaptureGroups(for: frames)
+                    TimelinePreviewDiagnostics.setCaptureGroups(for: frames, motionEnabled: settings.enableKenBurns)
                     TimelinePreviewDiagnostics.write("timeline-verification full-playback")
                     viewModel.previewSecond = 0
                     viewModel.toggleTimelinePlayback()
@@ -125,7 +128,7 @@ extension ContentView {
                         let position = frames.second(for: frames.index(at: phase > 0 ? movingPosition : clip.start))
                         for temperature in ["cold", "warm"] {
                             try await requireVisibleVerificationWindow(playback)
-                            TimelinePreviewDiagnostics.write("timeline-verification sample=\(temperature) clip=\(index)")
+                            TimelinePreviewDiagnostics.write("timeline-verification sample=\(temperature) clip=\(index) position=\(position)")
                             viewModel.previewSecond = position
                             viewModel.toggleTimelinePlayback()
                             let deadline = CACurrentMediaTime() + 2

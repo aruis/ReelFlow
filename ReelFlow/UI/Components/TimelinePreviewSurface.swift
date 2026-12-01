@@ -165,9 +165,13 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
     }
     #endif
 
+    func discardQueuedPresentation() {
+        pending = nil
+    }
+
     func abandonPresentation() {
         presentationGeneration += 1
-        pending = nil
+        discardQueuedPresentation()
         // A missed drawable should not restart the display timer while the
         // next media sample is already being prepared.
         if playback?.isPlaying != true || !isAvailableForPlayback {

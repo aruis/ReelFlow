@@ -288,42 +288,30 @@ final class TimelinePlayback: ObservableObject {
     private func present(
         _ image: CGImage, frame: Int, requestedAt: TimeInterval, targetHost: TimeInterval? = nil
     ) async throws -> Presentation? {
-        var presentation = Presentation()
-        let deadline = CACurrentMediaTime() + 0.5
+        guard let view = surface, view.isAvailableForPlayback else { throw SurfaceHidden() }
+        let confirmation = Presentation(requiresTimestamp: view.reportsPresentation)
+        let deadline = CACurrentMediaTime() + 0.75
         let captureURL = TimelinePreviewDiagnostics.captureURL(for: frame, requestedAt: requestedAt)
-        var submitted = false
-        var submittedAt = TimeInterval.zero
-        while CACurrentMediaTime() < deadline {
+        var nextSubmission = CACurrentMediaTime()
+        defer { view.discardQueuedPresentation() }
+        repeat {
             try Task.checkCancellation()
-            guard surface?.isAvailableForPlayback == true else { throw SurfaceHidden() }
-            if !submitted, let surface {
-                let pending = presentation
-                submitted = surface.present(image, targetHost: targetHost, captureURL: captureURL) { time in
-                    pending.time = time
-                    pending.completed = true
-                }
-                if submitted { submittedAt = CACurrentMediaTime() }
-            }
-            if submitted, !presentation.completed, CACurrentMediaTime() - submittedAt > 0.12 {
-                surface?.abandonPresentation()
-                presentation = Presentation()
-                submitted = false
-            }
-            if presentation.completed {
-                if presentation.time != nil || surface?.reportsPresentation != true {
-                    try Task.checkCancellation()
-                    return presentation
-                }
-                // The compositor can discard a drawable during a layer update.
-                // Try the frame again instead of advancing past an unseen frame.
-                presentation = Presentation()
-                submitted = false
+            guard surface === view, view.isAvailableForPlayback else { throw SurfaceHidden() }
+            if confirmation.isConfirmed { return confirmation }
+
+            // The drawable may have been shown before its receipt was delivered.
+            // Keep the same confirmation while giving the compositor a new drawable.
+            let now = CACurrentMediaTime()
+            if now >= nextSubmission,
+               view.present(image, targetHost: targetHost, captureURL: captureURL, didPresent: confirmation.receive) {
+                nextSubmission = now + 1.0 / 30.0
             }
             try await Task.sleep(for: .milliseconds(2))
-        }
-        surface?.abandonPresentation()
+        } while CACurrentMediaTime() < deadline
+        if confirmation.isConfirmed { return confirmation }
+
         #if DEBUG
-        TimelinePreviewDiagnostics.reportPresentationTimeout(frame: frame, details: surface?.presentationState ?? "no surface")
+        TimelinePreviewDiagnostics.reportPresentationTimeout(frame: frame, details: view.presentationState)
         #endif
         return nil
     }
@@ -341,8 +329,19 @@ final class TimelinePlayback: ObservableObject {
 
     private struct SurfaceHidden: Error {}
 
-    private final class Presentation {
-        var completed = false
-        var time: TimeInterval?
+    final class Presentation {
+        private let requiresTimestamp: Bool
+        private(set) var isConfirmed = false
+        private(set) var time: TimeInterval?
+
+        init(requiresTimestamp: Bool) {
+            self.requiresTimestamp = requiresTimestamp
+        }
+
+        func receive(_ timestamp: TimeInterval?) {
+            guard !isConfirmed, timestamp.map({ $0 > 0 }) ?? !requiresTimestamp else { return }
+            time = timestamp
+            isConfirmed = true
+        }
     }
 }

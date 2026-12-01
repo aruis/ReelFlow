@@ -6,6 +6,28 @@ import Testing
 @MainActor
 struct TimelinePlaybackTests {
     @Test
+    func presentationAcceptsDelayedReceiptAfterLaterAttemptsWereDiscarded() {
+        let confirmation = TimelinePlayback.Presentation(requiresTimestamp: true)
+        confirmation.receive(nil)
+        confirmation.receive(0)
+        #expect(!confirmation.isConfirmed)
+
+        confirmation.receive(12.5)
+        confirmation.receive(nil)
+        confirmation.receive(12.8)
+        #expect(confirmation.isConfirmed)
+        #expect(confirmation.time == 12.5)
+    }
+
+    @Test
+    func softwarePresentationDoesNotInventHardwareTimestamp() {
+        let confirmation = TimelinePlayback.Presentation(requiresTimestamp: false)
+        confirmation.receive(nil)
+        #expect(confirmation.isConfirmed)
+        #expect(confirmation.time == nil)
+    }
+
+    @Test
     func spaceDoesNotInterceptTextOrModifiedShortcuts() throws {
         let space = try #require(spaceEvent())
         let commandSpace = try #require(spaceEvent(modifiers: .command))

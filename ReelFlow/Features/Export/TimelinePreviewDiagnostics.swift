@@ -58,12 +58,12 @@ enum TimelinePreviewDiagnostics {
     }
 
     #if DEBUG
-    static func setCaptureGroups(for frames: TimelineFrames) {
+    static func setCaptureGroups(for frames: TimelineFrames, motionEnabled: Bool) {
         captureGroups = [:]
         presentedGroups = []
+        let halfFade = frames.timeline.transitionDuration / 2
         for clip in frames.timeline.clips.dropLast() {
             let next = frames.timeline.clips[clip.index + 1]
-            let halfFade = frames.timeline.transitionDuration / 2
             let positions = [
                 ("fade-out", clip.end - halfFade, clip.end),
                 ("dip", clip.end, next.start),
@@ -77,16 +77,31 @@ enum TimelinePreviewDiagnostics {
                         let layers = frames.snapshot(for: index).layers
                         return phase == "dip" ? layers.isEmpty : layers.contains { $0.opacity > 0 && $0.opacity < 1 }
                     }
-                if let first = indices.first, let last = indices.last {
-                    let name = "\(clip.index + 1)-\(phase)"
-                    for index in indices { captureGroups[index] = name }
-                    write("timeline-verification group=\(name) first=\(first) last=\(last)")
+                registerCaptureGroup("\(clip.index + 1)-\(phase)", indices: indices)
+            }
+        }
+        if motionEnabled {
+            for clip in frames.timeline.clips {
+                let start = clip.start + (clip.index > 0 ? halfFade : 0)
+                let end = clip.end - (clip.index < frames.timeline.clips.count - 1 ? halfFade : 0)
+                let holdDuration = end - start
+                // Capture two distinct poses from the same photo, away from
+                // the fades and with room to tolerate a skipped drawable.
+                for (phase, range) in [("early", 0.15..<0.35), ("late", 0.65..<0.85)] {
+                    let lower = frames.index(at: start + range.lowerBound * holdDuration)
+                    let upper = frames.index(at: start + range.upperBound * holdDuration)
+                    let indices = Array(lower...upper)
+                    registerCaptureGroup("\(clip.index + 1)-motion-\(phase)", indices: indices)
                 }
             }
         }
-        let final = frames.count - 1
-        captureGroups[final] = "last-frame"
-        write("timeline-verification group=last-frame first=\(final) last=\(final)")
+        registerCaptureGroup("last-frame", indices: [frames.count - 1])
+    }
+
+    private static func registerCaptureGroup(_ name: String, indices: [Int]) {
+        guard let first = indices.first, let last = indices.last else { return }
+        for index in indices { captureGroups[index] = name }
+        write("timeline-verification group=\(name) first=\(first) last=\(last)")
     }
 
     static func reportSlowRender(frame: Int, duration: TimeInterval) {
