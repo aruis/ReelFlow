@@ -70,15 +70,20 @@ def check_playback(log, output, audio_configured):
     records = [record for record in trace_records(log, "timeline-preview ") if "frame" in record]
     count = int(layout["frames"])
     indices = [int(record["frame"]) for record in records]
-    if len(indices) < 2 or indices[-1] != count - 1 or indices != sorted(set(indices)):
-        raise ValueError("Presented frame indices must advance through the last sample")
+    if len(indices) < 2 or indices != sorted(set(indices)) or indices[-1] >= count:
+        raise ValueError("Expected at least two strictly increasing presented frame indices within the export")
+    terminal_confirmed = indices[-1] == count - 1
     first, last = records[0], records[-1]
     drift = ((float(last["presented"]) - float(first["presented"]))
              - (float(last["media"]) - float(first["media"]))) * 1000
     lateness = [float(record["late_ms"]) for record in records]
     print(f"Presented {len(records)} advances of {count - 1}. "
           f"P95 lateness={percentile(lateness, 0.95):.1f} ms. "
-          f"First-to-last drift={drift:.1f} ms.")
+          f"First-to-last confirmed drift={drift:.1f} ms.")
+    if not terminal_confirmed:
+        tail = count - 1 - indices[-1]
+        print(f"Unconfirmed tail: {tail} frames ({tail / float(layout['fps']):.3f} s) "
+              f"after frame {indices[-1]} through frame {count - 1}.")
     gaps = [
         (prior_index, next_index, (float(current["presented"]) - float(prior["presented"])) * 1000)
         for prior_index, next_index, prior, current in zip(indices, indices[1:], records, records[1:])
@@ -135,10 +140,14 @@ def check_playback(log, output, audio_configured):
     boundary_pixels = sum(bool(captured_indices.intersection(frames)) for _, frames in boundary)
     print(f"Boundary pixel coverage={boundary_pixels}/{len(boundary)}. Entire intervals missed={len(missed)}.")
     errors = []
+    if not terminal_confirmed:
+        errors.append(f"No drawable presentation confirmed for final frame {count - 1}")
     if missed:
         errors.append("Entire intervals without a presented frame: " + ", ".join(missed))
     if no_pixels:
         errors.append("Intervals without a captured drawable: " + ", ".join(no_pixels))
+    if not terminal_confirmed:
+        raise ValueError(". ".join(errors))
 
     motion_pairs = []
     if motion:
