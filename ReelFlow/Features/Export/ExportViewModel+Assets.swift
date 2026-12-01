@@ -265,11 +265,7 @@ extension ExportViewModel {
     var previewMaxSecond: Double {
         guard !imageURLs.isEmpty else { return 0 }
         let settings = config.renderSettings
-        let timeline = TimelineEngine(
-            itemCount: imageURLs.count,
-            imageDuration: settings.imageDuration,
-            transitionDuration: settings.effectiveTransitionDuration
-        )
-        return max(timeline.totalDuration - 0.001, 0)
+        let timeline = TimelineEngine(itemCount: imageURLs.count, settings: settings)
+        return TimelineFrames(timeline: timeline, fps: settings.fps).duration
     }
 }

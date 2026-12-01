@@ -44,6 +44,11 @@ struct ExportWorkflowModel: Sendable {
         statusMessage = String(localized: "预览已更新")
     }
 
+    mutating func finishPreviewCancelled() {
+        state = .idle
+        statusMessage = String(localized: "预览已取消")
+    }
+
     mutating func finishPreviewFailure(message: String) {
         state = .idle
         statusMessage = message

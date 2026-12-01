@@ -40,17 +40,19 @@ extension ExportViewModel {
             && projectShutterSound?.url.path == config.shutterSoundCustomFilePath
     }
 
-    func previewUsesMissingProjectPhoto(in urls: [URL], at second: Double) -> Bool {
+    func previewUsesMissingProjectPhoto(in urls: [URL], at second: Double, useTimelineFrames: Bool) -> Bool {
         guard urls.contains(where: { isProjectPhotoMissing($0) }) else { return false }
         let settings = currentRenderSettings
-        let timeline = TimelineEngine(
-            itemCount: urls.count,
-            imageDuration: settings.imageDuration,
-            transitionDuration: settings.effectiveTransitionDuration,
-            transitionDipDuration: settings.transitionDipDuration
-        )
-        let clampedSecond = max(0, min(second, max(timeline.totalDuration - 0.001, 0)))
-        return timeline.snapshot(at: clampedSecond).layers.contains { isProjectPhotoMissing(urls[$0.clipIndex]) }
+        let timeline = TimelineEngine(itemCount: urls.count, settings: settings)
+        let snapshot: TimelineSnapshot
+        if useTimelineFrames {
+            let frames = TimelineFrames(timeline: timeline, fps: settings.fps)
+            snapshot = frames.snapshot(for: frames.index(at: second))
+        } else {
+            let clampedSecond = max(0, min(second, max(timeline.totalDuration - 0.001, 0)))
+            snapshot = timeline.snapshot(at: clampedSecond)
+        }
+        return snapshot.layers.contains { isProjectPhotoMissing(urls[$0.clipIndex]) }
     }
 
     var canOpenProject: Bool {

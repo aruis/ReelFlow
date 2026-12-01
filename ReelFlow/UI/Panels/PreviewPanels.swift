@@ -24,6 +24,8 @@ struct SingleFramePreviewPanel: View {
 
 struct VideoTimelinePreviewPanel: View {
     @ObservedObject var viewModel: ExportViewModel
+    let playback: TimelinePlayback
+    let duration: TimeInterval
     let audioSegments: [(start: Double, end: Double)]
     let imageSegmentStarts: [Double]
 
@@ -32,58 +34,106 @@ struct VideoTimelinePreviewPanel: View {
         if let validationMessage = viewModel.validationMessage {
             return String(localized: "当前参数下无法刷新预览：\(validationMessage)")
         }
-        if viewModel.isBusy && !viewModel.isPreviewGenerating {
+        if viewModel.isExporting {
             return String(localized: "导出进行中，时间轴预览暂不刷新。")
         }
-        return nil
+        return viewModel.previewErrorMessage
     }
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                previewSurface(
-                    image: viewModel.previewImage,
-                    targetAspectRatio: previewAspectRatio,
-                    placeholderSystemImage: "film",
-                    placeholderText: String(localized: "尚未生成时间轴预览"),
-                    accessibilityIdentifier: "timeline_preview_surface"
+                ZStack {
+                    if viewModel.timelineStillImage == nil {
+                        previewSurface(
+                            image: nil,
+                            targetAspectRatio: previewAspectRatio,
+                            placeholderSystemImage: "film",
+                            placeholderText: String(localized: "尚未生成时间轴预览"),
+                            accessibilityIdentifier: "timeline_preview_placeholder"
+                        )
+                    }
+                    TimelinePreviewSurface(playback: playback, still: viewModel.timelineStillImage) {
+                        guard viewModel.canPlayTimeline else { return false }
+                        viewModel.toggleTimelinePlayback(requestedAt: $0)
+                        return true
+                    }
+                    .aspectRatio(previewAspectRatio, contentMode: .fit)
+                }
+                .frame(maxWidth: .infinity, minHeight: 280)
+                .accessibilityIdentifier("timeline_preview_surface")
+
+                TimelineTransport(
+                    viewModel: viewModel, playback: playback, duration: duration,
+                    audioSegments: audioSegments, imageSegmentStarts: imageSegmentStarts
                 )
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text("\(viewModel.previewSecond, specifier: "%.2f")s / \(viewModel.previewMaxSecond, specifier: "%.2f")s")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .monospacedDigit()
-                            .accessibilityIdentifier("timeline_preview_duration")
-                    }
-
-                    TimelineScrubber(
-                        value: $viewModel.previewSecond,
-                        range: 0...max(viewModel.previewMaxSecond, 0.001),
-                        audioSegments: audioSegments,
-                        audioWaveformSamples: viewModel.audioWaveformSamples,
-                        markers: imageSegmentStarts,
-                        isEnabled: !(viewModel.isBusy || viewModel.imageURLs.isEmpty)
-                    )
-                    .onChange(of: viewModel.previewSecond) { _, _ in
-                        viewModel.schedulePreviewRegeneration()
-                        viewModel.syncAudioPreviewPosition()
-                    }
-                    .accessibilityIdentifier("timeline_preview_slider")
-
-                    if let previewBlockedMessage {
-                        Text(previewBlockedMessage)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+                if let previewBlockedMessage {
+                    Text(previewBlockedMessage)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
+        .onDisappear { viewModel.pauseTimelinePlayback() }
     }
 
     private var previewAspectRatio: CGFloat {
-        previewSurfaceAspectRatio(for: viewModel.previewImage, fallback: viewModel.currentRenderSettings.outputSize)
+        previewSurfaceAspectRatio(for: nil, fallback: viewModel.currentRenderSettings.outputSize)
+    }
+}
+
+private struct TimelineTransport: View {
+    @ObservedObject var viewModel: ExportViewModel
+    @ObservedObject var playback: TimelinePlayback
+    let duration: TimeInterval
+    let audioSegments: [(start: Double, end: Double)]
+    let imageSegmentStarts: [Double]
+    @State private var resumeAfterDrag = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Button {
+                    viewModel.toggleTimelinePlayback()
+                } label: {
+                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                        .frame(minWidth: 20)
+                }
+                .disabled(!viewModel.canPlayTimeline)
+                .accessibilityLabel(playback.isPlaying ? Text("暂停") : Text("播放"))
+                .help(playback.isPlaying ? Text("暂停（空格）") : Text("播放（空格）"))
+                .accessibilityIdentifier("timeline_preview_play")
+
+                Text("\(playback.cursor ?? viewModel.previewSecond, specifier: "%.2f")s / \(duration, specifier: "%.2f")s")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("timeline_preview_duration")
+            }
+
+            TimelineScrubber(
+                value: Binding(
+                    get: { playback.cursor ?? viewModel.previewSecond },
+                    set: { viewModel.seekTimeline(to: $0) }
+                ),
+                range: 0...max(duration, 0.001),
+                audioSegments: audioSegments,
+                audioWaveformSamples: viewModel.audioWaveformSamples,
+                markers: imageSegmentStarts,
+                isEnabled: viewModel.canPlayTimeline,
+                onDragChanged: { dragging in
+                    if dragging {
+                        resumeAfterDrag = playback.isPlaying
+                    } else if resumeAfterDrag {
+                        resumeAfterDrag = false
+                        if viewModel.previewSecond < duration {
+                            viewModel.toggleTimelinePlayback()
+                        }
+                    }
+                }
+            )
+            .accessibilityIdentifier("timeline_preview_slider")
+        }
     }
 }
 
@@ -94,6 +144,8 @@ private struct TimelineScrubber: View {
     let audioWaveformSamples: [CGFloat]
     let markers: [Double]
     let isEnabled: Bool
+    let onDragChanged: (Bool) -> Void
+    @State private var isDragging = false
 
     private enum Metrics {
         static let knobSize: CGFloat = 14
@@ -274,9 +326,18 @@ private struct TimelineScrubber: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { gesture in
                         guard isEnabled else { return }
+                        if !isDragging {
+                            isDragging = true
+                            onDragChanged(true)
+                        }
                         let clampedX = min(max(gesture.location.x - Metrics.knobSize / 2, 0), availableWidth)
                         let ratio = Double(clampedX / availableWidth)
                         value = range.lowerBound + ratio * (range.upperBound - range.lowerBound)
+                    }
+                    .onEnded { _ in
+                        guard isDragging else { return }
+                        isDragging = false
+                        onDragChanged(false)
                     }
             )
             .opacity(isEnabled ? 1 : 0.65)

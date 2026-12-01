@@ -88,6 +88,54 @@ struct RenderEngineSmokeTests {
     }
 
     @Test
+    func timelineFramesMatchExportAcrossFadeDipAndFractionalEnd() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ReelFlowTimeline-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let imageURLs = try makeTestImages(in: directory, count: 2)
+        let outputURL = directory.appendingPathComponent("timeline.mp4")
+        let settings = RenderSettings(
+            outputSize: CGSize(width: 640, height: 360),
+            fps: 30,
+            imageDuration: 0.91,
+            transitionDuration: 0.4,
+            transitionDipDuration: 0.25,
+            enableKenBurns: true,
+            watermark: .reelFlowFreeTier
+        )
+        let preview = TimelinePreviewRenderer(urls: imageURLs, settings: settings)
+        let frames = preview.frames
+        let fadeOut = frames.index(at: 0.8)
+        let dip = frames.index(at: 1)
+        let fadeIn = frames.index(at: 1.28)
+        #expect(frames.snapshot(for: fadeOut).layers.first?.clipIndex == 0)
+        #expect((frames.snapshot(for: fadeOut).layers.first?.opacity ?? 1) < 1)
+        #expect(frames.snapshot(for: dip).layers.isEmpty)
+        #expect(frames.snapshot(for: fadeIn).layers.first?.clipIndex == 1)
+        #expect((frames.snapshot(for: fadeIn).layers.first?.opacity ?? 1) < 1)
+        #expect(frames.index(at: frames.duration) == frames.count - 1)
+
+        try await RenderEngine(settings: settings).export(imageURLs: imageURLs, outputURL: outputURL) { _ in }
+        let asset = AVURLAsset(url: outputURL)
+        #expect(try await asset.load(.duration) == CMTime(value: Int64(frames.count), timescale: frames.fps))
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+
+        for index in [fadeOut, dip, fadeIn, frames.count - 1] {
+            let time = CMTime(value: Int64(index), timescale: frames.fps)
+            let rendered = try await preview.frame(index, maxDimension: 640)
+            let (decoded, decodedTime) = try await generator.image(at: time)
+            let diff = try Self.diffStats(lhs: rendered, rhs: decoded)
+            #expect(decodedTime == time)
+            #expect(diff.mean <= 0.05)
+            #expect(diff.p95 <= 0.16)
+        }
+    }
+
+    @Test
     func previewFailureDoesNotBlockSubsequentExport() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("ReelFlowPreviewRecover-\(UUID().uuidString)", isDirectory: true)

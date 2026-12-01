@@ -45,6 +45,9 @@ struct ContentView: View {
         }
     }
 
+    #if DEBUG
+    @Environment(\.runsTimelineVerification) var runsTimelineVerification
+    #endif
     @StateObject var viewModel: ExportViewModel
     @ObservedObject var purchaseStore: PurchaseStore
     let layoutMode: LayoutMode
@@ -115,6 +118,9 @@ struct ContentView: View {
                 applyPreviewModePolicy(for: centerPreviewTab)
                 presentSuccessSheetIfNeeded()
                 requestPreviewRefresh(reason: .onAppear)
+                #if DEBUG
+                runTimelinePreviewVerificationIfRequested()
+                #endif
             }
             .alert(
                 "项目",
@@ -152,10 +158,11 @@ struct ContentView: View {
                     )
                 }
             }
-            .onChange(of: viewModel.configSignature) { _, _ in
+            .onChange(of: viewModel.config) { _, _ in
                 requestPreviewRefreshAfterConfigChange()
             }
             .onChange(of: purchaseStore.entitlementState) { _, _ in
+                viewModel.invalidateTimelinePlayback()
                 requestPreviewRefresh(reason: .entitlementChanged)
             }
             .onChange(of: purchaseStore.feedback) { _, feedback in
@@ -187,6 +194,7 @@ struct ContentView: View {
             .onDisappear {
                 cancelPendingPreviewRefresh()
                 feedbackDismissTask?.cancel()
+                viewModel.invalidateTimelinePlayback()
                 viewModel.stopAudioPreview()
                 viewModel.stopShutterSoundPreview()
             }

@@ -102,7 +102,10 @@ final class ExportViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     @Published var imageURLs: [URL] = [] {
-        didSet { rememberProjectPhotos() }
+        didSet {
+            rememberProjectPhotos()
+            invalidateTimelinePlayback()
+        }
     }
     @Published var projectURL: URL?
     @Published var projectGeneration = UUID()
@@ -115,6 +118,7 @@ final class ExportViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     var savedProjectData: Data?
     @Published var outputURL: URL?
     @Published var previewImage: CGImage?
+    @Published var timelineStillImage: CGImage?
     @Published var previewSecond: Double = 0
     @Published var previewStatusMessage: String = String(localized: "未生成预览")
     @Published var previewErrorMessage: String?
@@ -126,7 +130,11 @@ final class ExportViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var skippedAssetIDsFromPreflight: Set<UUID> = []
     @Published var fileListFilter: FileListFilter = .all
     @Published var preflightIssueFilter: PreflightIssueFilter = .all
-    @Published var config = RenderEditorConfig()
+    @Published var config = RenderEditorConfig() {
+        didSet {
+            if config != oldValue { invalidateTimelinePlayback() }
+        }
+    }
     @Published var audioStatusMessage: String?
     @Published var shutterSoundStatusMessage: String?
     @Published var selectedAudioDuration: TimeInterval?
@@ -141,10 +149,13 @@ final class ExportViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     let entitlementStateProvider: @MainActor () -> EntitlementState
     let makeEngine: (RenderSettings) -> any RenderingEngineClient
     var exportTask: Task<Void, Never>?
+    let timelinePlayback = TimelinePlayback()
+    var timelineStillDebounceTask: Task<Void, Never>?
+    var isRenderingTimelineStill = false
     var previewTask: Task<Void, Never>?
     var lastFailedRequest: ExportRequest?
     var pendingRequestFromPreflight: ExportRequest?
-    var pendingPreviewRequest: (urls: [URL], second: Double, useProxySettings: Bool)?
+    var pendingPreviewRequest: (urls: [URL], second: Double, useTimeline: Bool)?
     var lastLogURL: URL?
     var lastSuccessfulOutputURL: URL?
     var autoPreviewRefreshEnabled = true
@@ -537,48 +548,6 @@ final class ExportViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
             tags.append(String(localized: "建议关注"))
         }
         return tags
-    }
-
-    var configSignature: String {
-        [
-            "\(config.outputWidth)",
-            "\(config.outputHeight)",
-            "\(config.fps)",
-            String(format: "%.3f", config.imageDuration),
-            String(format: "%.3f", config.transitionDuration),
-            config.orientationStrategy.rawValue,
-            config.frameStylePreset.rawValue,
-            String(format: "%.3f", config.canvasBackgroundGray),
-            String(format: "%.3f", config.canvasPaperWhite),
-            String(format: "%.3f", config.canvasStrokeGray),
-            String(format: "%.3f", config.canvasTextGray),
-            String(format: "%.2f", config.horizontalMargin),
-            String(format: "%.2f", config.topMargin),
-            String(format: "%.2f", config.bottomMargin),
-            String(format: "%.2f", config.innerPadding),
-            config.plateEnabled ? "1" : "0",
-            String(format: "%.2f", config.plateHeight),
-            String(format: "%.2f", config.plateBaselineOffset),
-            String(format: "%.2f", config.plateFontSize),
-            config.plateFontStyle.rawValue,
-            config.platePlacement.rawValue,
-            config.plateEditorMode.rawValue,
-            config.plateSimpleElements.map {
-                "\($0.key.rawValue):\($0.enabled ? 1 : 0):\($0.prefix)"
-            }.joined(separator: ","),
-            config.plateTemplateText,
-            config.enableCrossfade ? "1" : "0",
-            String(format: "%.3f", config.transitionDipDuration),
-            config.enableKenBurns ? "1" : "0",
-            config.kenBurnsIntensity.rawValue,
-            "\(config.prefetchRadius)",
-            "\(config.prefetchMaxConcurrent)",
-            config.audioEnabled ? "1" : "0",
-            config.audioFilePath,
-            String(format: "%.3f", config.audioVolume),
-            config.audioLoopEnabled ? "1" : "0",
-            entitlementState.rawValue
-        ].joined(separator: "|")
     }
 
     func presentFreeTierImportLimitAlert(incomingCount: Int, resultingCount: Int, replacingExisting: Bool) {

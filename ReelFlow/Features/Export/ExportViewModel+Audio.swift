@@ -138,6 +138,7 @@ extension ExportViewModel {
 
     @discardableResult
     func startShutterSoundPreview() -> Bool {
+        pauseTimelinePlayback()
         guard config.shutterSoundEnabled else {
             shutterSoundStatusMessage = String(localized: "请先启用快门声。")
             return false
@@ -190,6 +191,7 @@ extension ExportViewModel {
 
     @discardableResult
     func startAudioPreview() -> Bool {
+        pauseTimelinePlayback()
         guard config.audioEnabled else {
             audioStatusMessage = String(localized: "请先启用背景音频。")
             return false
@@ -243,7 +245,7 @@ extension ExportViewModel {
     func pauseAudioPreview() {
         guard let player = previewAudioPlayer else { return }
         player.pause()
-        previewSecond = player.currentTime
+        seekTimeline(to: player.currentTime, syncAudio: false)
         isAudioPreviewPlaying = false
         workflow.setIdleMessage(String(localized: "音频预览已暂停"))
     }

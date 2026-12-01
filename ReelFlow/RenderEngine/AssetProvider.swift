@@ -3,7 +3,7 @@ import Foundation
 actor AssetProvider {
     private let urls: [URL]
     private let targetMaxDimension: Int
-    private let logger: RenderLogger
+    private let logger: RenderLogger?
     private let capacity: Int
     private let prefetchMaxConcurrent: Int
 
@@ -14,7 +14,7 @@ actor AssetProvider {
     init(
         urls: [URL],
         targetMaxDimension: Int,
-        logger: RenderLogger,
+        logger: RenderLogger? = nil,
         capacity: Int = 4,
         prefetchMaxConcurrent: Int = 2
     ) {
@@ -36,7 +36,9 @@ actor AssetProvider {
         }
 
         let url = urls[index]
-        let task = Task.detached(priority: .utility) { [targetMaxDimension] in
+        try Task.checkCancellation()
+        let priority = Task.currentPriority
+        let task = Task.detached(priority: priority) { [targetMaxDimension] in
             try ImageLoader.load(url: url, targetMaxDimension: targetMaxDimension)
         }
         inFlight[index] = task
@@ -56,7 +58,7 @@ actor AssetProvider {
             return loaded
         } catch {
             inFlight[index] = nil
-            await logger.log("asset load failed at index \(index): \(url.lastPathComponent), \(error.localizedDescription)")
+            await logger?.log("asset load failed at index \(index): \(url.lastPathComponent), \(error.localizedDescription)")
             throw error
         }
     }
@@ -67,7 +69,9 @@ actor AssetProvider {
         let upper = min(urls.count - 1, index + radius)
         guard lower <= upper else { return }
 
-        let candidates = (lower...upper).filter { storage[$0] == nil && inFlight[$0] == nil }
+        let candidates = (lower...upper)
+            .filter { storage[$0] == nil && inFlight[$0] == nil }
+            .sorted { abs($0 - index) < abs($1 - index) }
         guard !candidates.isEmpty else { return }
 
         var next = 0
@@ -83,7 +87,7 @@ actor AssetProvider {
             }
 
             while await group.next() != nil {
-                guard next < candidates.count else { continue }
+                guard !Task.isCancelled, next < candidates.count else { continue }
                 let candidate = candidates[next]
                 next += 1
                 group.addTask {

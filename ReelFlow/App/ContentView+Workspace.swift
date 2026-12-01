@@ -898,8 +898,11 @@ extension ContentView {
         debugPrint("Preview refresh requested:", reason.rawValue, "tab:", String(describing: effectiveTab), "mode:", String(describing: mode))
         #endif
 
+        #if DEBUG
+        if TimelinePreviewVerification.isActive { return }
+        #endif
         guard viewModel.hasSelectedImages else { return }
-        guard !viewModel.isBusy else { return }
+        guard !viewModel.isExporting else { return }
         guard viewModel.validationMessage == nil else { return }
 
         switch effectiveTab {
@@ -922,11 +925,18 @@ extension ContentView {
                 }
             }
         case .videoTimeline:
-            viewModel.generatePreview()
+            if mode == .immediate {
+                viewModel.generatePreview()
+            } else {
+                viewModel.schedulePreviewRegeneration()
+            }
         }
     }
 
     func requestPreviewRefreshAfterConfigChange() {
+        #if DEBUG
+        if TimelinePreviewVerification.isActive { return }
+        #endif
         viewModel.handleConfigChanged()
         requestPreviewRefresh(reason: .configChanged)
     }
@@ -989,12 +999,7 @@ extension ContentView {
     var videoPreviewPanel: some View {
         let videoDuration = max(viewModel.previewMaxSecond, 0)
         let settings = viewModel.currentRenderSettings
-        let timeline = TimelineEngine(
-            itemCount: max(viewModel.imageURLs.count, 1),
-            imageDuration: settings.imageDuration,
-            transitionDuration: settings.effectiveTransitionDuration,
-            transitionDipDuration: settings.transitionDipDuration
-        )
+        let timeline = TimelineEngine(itemCount: max(viewModel.imageURLs.count, 1), settings: settings)
         let audioSegments = audioTimelineSegments(
             videoDuration: videoDuration,
             audioDuration: viewModel.selectedAudioDuration,
@@ -1002,6 +1007,8 @@ extension ContentView {
         )
         return VideoTimelinePreviewPanel(
             viewModel: viewModel,
+            playback: viewModel.timelinePlayback,
+            duration: videoDuration,
             audioSegments: audioSegments,
             imageSegmentStarts: timeline.clips.map(\.start)
         )

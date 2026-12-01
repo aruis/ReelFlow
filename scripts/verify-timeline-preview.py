@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Run the Debug timeline preview on an unlocked Mac with a visible display."""
+import argparse
+import math
+from pathlib import Path
+import plistlib
+import shutil
+import statistics
+import subprocess
+import sys
+import uuid
+
+FRAME_GROUPS = {
+    "fade-out": range(22, 27),
+    "dip": range(28, 34),
+    "fade-in": range(35, 40),
+    "end": range(678, 683),
+}
+
+
+def percentile(values, fraction):
+    ordered = sorted(values)
+    return ordered[math.ceil(len(ordered) * fraction) - 1]
+
+
+def trace_records(log, prefix):
+    for line in log.read_text().splitlines():
+        if line.startswith(prefix):
+            yield dict(item.split("=", 1) for item in line.split() if "=" in item)
+
+
+def check_latency(log):
+    records = trace_records(log, "timeline-")
+    latency = {"cold": [], "warm": []}
+    temperature = None
+    for record in records:
+        if "sample" in record:
+            temperature = record["sample"]
+        if "latency_ms" in record:
+            if temperature is None or int(record["frame"]) <= int(record["start"]):
+                raise ValueError("First advance lacks a valid playback request")
+            latency[temperature].append(float(record["latency_ms"]))
+            temperature = None
+    for temperature, limit in (("cold", 1000), ("warm", 200)):
+        values = latency[temperature]
+        if len(values) != 20 or min(values) <= 0:
+            raise ValueError(f"{temperature}: expected 20 positive first-advance timings, got {values}")
+        p95 = percentile(values, 0.95)
+        print(f"{temperature}: n=20 median={statistics.median(values):.1f} ms "
+              f"P95={p95:.1f} ms max={max(values):.1f} ms")
+        if temperature == "cold":
+            print(f"first start in the process={values[0]:.1f} ms")
+        if p95 > limit:
+            raise ValueError(f"{temperature}: P95 exceeds {limit} ms")
+
+
+def check_playback(log, output, audio_configured):
+    layout, = trace_records(log, "timeline-verification layout ")
+    records = [record for record in trace_records(log, "timeline-preview ") if "frame" in record]
+    count = int(layout["frames"])
+    indices = [int(record["frame"]) for record in records]
+    if not indices or indices[-1] != count - 1 or indices != sorted(set(indices)):
+        raise ValueError("Presented frame indices must advance through the last sample")
+    first, last = records[0], records[-1]
+    drift = ((float(last["presented"]) - float(first["presented"]))
+             - (float(last["media"]) - float(first["media"]))) * 1000
+    lateness = [float(record["late_ms"]) for record in records]
+    print(f"Presented {len(records)} advances of {count - 1}. "
+          f"P95 lateness={percentile(lateness, 0.95):.1f} ms. "
+          f"First-to-last drift={drift:.1f} ms.")
+    if abs(drift) > 100:
+        raise ValueError("First-to-last presentation drift exceeds 100 ms")
+
+    if audio_configured:
+        audio_offsets = [abs(float(record["audio_minus_video_ms"])) for record in records
+                         if "audio_minus_video_ms" in record]
+        if len(audio_offsets) != len(records):
+            raise ValueError("Missing audio clock samples")
+        audio_p95 = percentile(audio_offsets, 0.95)
+        print(f"A/V timebase offset P95={audio_p95:.1f} ms")
+        if audio_p95 > 100:
+            raise ValueError("A/V timebase offset P95 exceeds 100 ms")
+
+    captures = sorted(output.glob("*.png"))
+    captured_indices = {int(path.stem.rsplit("-", 1)[1]) for path in captures}
+    if not captured_indices <= set(indices):
+        raise ValueError("A drawable capture has no corresponding presentation")
+    for label, frames in FRAME_GROUPS.items():
+        if not captured_indices.intersection(frames):
+            raise ValueError(f"No presented drawable captured for {label}")
+    if count - 1 not in captured_indices:
+        raise ValueError("The last MP4 frame must also be captured")
+    script = Path(__file__).with_name("compare-timeline-preview.swift")
+    subprocess.run(
+        ["swift", str(script), str(output / "reference.mp4"), layout["fps"], str(count),
+         *(str(path) for path in captures)],
+        check=True,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("debug_app", type=Path, help="path to the built Debug ReelFlow.app")
+    parser.add_argument("fixtures", type=Path, help="directory with exactly 20 JPEGs, sorted by file name")
+    parser.add_argument("output", type=Path, help="new directory for the traces and comparison artifacts")
+    parser.add_argument("--only", choices=("latency", "playback"), help="run one verification phase")
+    parser.add_argument("--music", type=Path, help="local music to loop in the full playback comparison")
+    parser.add_argument("--shutter", action="store_true", help="include the built-in shutter in the full comparison")
+    args = parser.parse_args()
+    output = args.output.resolve()
+    output.mkdir(parents=True)
+    app = output / "ReelFlow-Verification.app"
+    shutil.copytree(args.debug_app.resolve(), app, symlinks=True)
+    info = app / "Contents/Info.plist"
+    with info.open("rb") as stream:
+        metadata = plistlib.load(stream)
+    metadata["CFBundleIdentifier"] += ".TimelineVerification." + uuid.uuid4().hex
+    with info.open("wb") as stream:
+        plistlib.dump(metadata, stream)
+    subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
+
+    modes = (args.only,) if args.only else ("latency", "playback")
+    for mode in modes:
+        run_dir = output / mode
+        run_dir.mkdir()
+        env = dict(REELFLOW_PREVIEW_FIXTURES=str(args.fixtures.resolve()),
+                   REELFLOW_PREVIEW_VERIFICATION_OUTPUT=str(run_dir),
+                   LLVM_PROFILE_FILE=str(run_dir / "coverage-%p.profraw"),
+                   NSQuitAlwaysKeepsWindows="NO")
+        arguments = ["-verify-timeline-preview", "-timeline-preview-trace",
+                     "-timeline-preview-quit-when-done", "-ApplePersistenceIgnoreState", "YES"]
+        if mode == "playback":
+            arguments += ["-timeline-preview-trace-frames"]
+            captures = sorted(set().union(*FRAME_GROUPS.values()))
+            env["REELFLOW_PREVIEW_CAPTURE_DIRECTORY"] = str(run_dir)
+            env["REELFLOW_PREVIEW_CAPTURE_FRAMES"] = ",".join(str(frame) for frame in captures)
+            if args.music:
+                env["REELFLOW_PREVIEW_MUSIC"] = str(args.music.resolve())
+            if args.shutter:
+                env["REELFLOW_PREVIEW_SHUTTER"] = "1"
+
+        log = run_dir / "trace.log"
+        log.touch()
+        errors = run_dir / "app-stderr.log"
+        errors.touch()
+        command = ["open", "-n", "-F", "-W", "-a", str(app), "--stdout", str(log), "--stderr", str(errors)]
+        for key, value in env.items():
+            command.extend(["--env", f"{key}={value}"])
+        subprocess.run([*command, "--args", *arguments], check=True, timeout=180)
+        if "timeline-verification done" not in log.read_text():
+            raise ValueError(f"Verification was incomplete. See {log}")
+        if mode == "latency":
+            check_latency(log)
+        else:
+            check_playback(log, run_dir, bool(args.music or args.shutter))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

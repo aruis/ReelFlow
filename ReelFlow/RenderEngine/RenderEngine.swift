@@ -133,12 +133,7 @@ final class RenderEngine {
         await logger.log("decode max dimension: \(targetMaxDimension)")
         await logger.log("image loading mode: lazy windowed prefetch")
 
-        let timeline = TimelineEngine(
-            itemCount: imageURLs.count,
-            imageDuration: settings.imageDuration,
-            transitionDuration: settings.effectiveTransitionDuration,
-            transitionDipDuration: settings.transitionDipDuration
-        )
+        let timeline = TimelineEngine(itemCount: imageURLs.count, settings: settings)
         await logger.log("timeline total duration: \(timeline.totalDuration)s")
 
         if let audioTrack = settings.audioTrack {
@@ -222,12 +217,7 @@ final class RenderEngine {
         }
 
         let targetMaxDimension = Int(max(settings.outputSize.width, settings.outputSize.height) * 1.4)
-        let timeline = TimelineEngine(
-            itemCount: imageURLs.count,
-            imageDuration: settings.imageDuration,
-            transitionDuration: settings.effectiveTransitionDuration,
-            transitionDipDuration: settings.transitionDipDuration
-        )
+        let timeline = TimelineEngine(itemCount: imageURLs.count, settings: settings)
         let composer = FrameComposer(settings: settings)
 
         let clampedSecond = max(0, min(second, max(timeline.totalDuration - 0.001, 0)))

@@ -80,6 +80,7 @@ extension ExportViewModel {
     }
 
     func export() {
+        pauseTimelinePlayback()
         guard !isBusy else { return }
         guard !imageURLs.isEmpty else {
             workflow.setIdleMessage(String(localized: "请先选择图片，再开始导出。"))
@@ -282,21 +283,23 @@ extension ExportViewModel {
     }
 
     func generatePreview() {
-        guard timelinePreviewEnabled else { return }
-        generatePreview(for: imageURLs, at: previewSecond, useProxySettings: true)
+        guard timelinePreviewEnabled, !timelinePlayback.isPlaying else { return }
+        generatePreview(for: imageURLs, at: previewSecond, useTimeline: true)
     }
 
     func generatePreviewForSelectedAsset(_ url: URL) {
-        generatePreview(for: [url], at: 0, useProxySettings: false)
+        generatePreview(for: [url], at: 0, useTimeline: false)
     }
 
-    func generatePreview(for urls: [URL], at second: Double, useProxySettings: Bool) {
+    func generatePreview(for urls: [URL], at second: Double, useTimeline: Bool) {
         guard !urls.isEmpty else { return }
         if previewTask != nil {
-            pendingPreviewRequest = (urls: urls, second: second, useProxySettings: useProxySettings)
+            pendingPreviewRequest = (urls: urls, second: second, useTimeline: useTimeline)
             return
         }
-        if previewUsesMissingProjectPhoto(in: urls, at: second) {
+        if useTimeline && (!timelinePreviewEnabled || timelinePlayback.isPlaying) { return }
+        if previewUsesMissingProjectPhoto(in: urls, at: second, useTimelineFrames: useTimeline) {
+            if useTimeline { timelineStillImage = nil }
             previewImage = nil
             previewStatusMessage = String(localized: "未生成预览")
             previewErrorMessage = String(localized: "素材缺失，请重新定位")
@@ -315,32 +318,45 @@ extension ExportViewModel {
 
         pendingPreviewRequest = nil
         let baseSettings = currentRenderSettings
-        let settings = useProxySettings
-            ? interactivePreviewSettings(from: baseSettings)
-            : baseSettings
+        let engine = makeEngine(baseSettings)
+        let renderer = useTimeline && engine is RenderEngine
+            ? timelinePlayback.prepare(urls: urls, settings: baseSettings)
+            : nil
+        isRenderingTimelineStill = useTimeline
 
         previewTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 previewTask = nil
+                isRenderingTimelineStill = false
                 if let next = pendingPreviewRequest {
                     pendingPreviewRequest = nil
                     generatePreview(
                         for: next.urls,
                         at: next.second,
-                        useProxySettings: next.useProxySettings
+                        useTimeline: next.useTimeline
                     )
                 }
             }
 
             do {
-                let engine = makeEngine(settings)
-                let cgImage = try await engine.previewFrame(imageURLs: urls, at: second)
+                let cgImage: CGImage
+                if let renderer {
+                    cgImage = try await timelinePlayback.stillFrame(at: second, renderer: renderer)
+                } else {
+                    cgImage = try await engine.previewFrame(imageURLs: urls, at: second)
+                }
+                try Task.checkCancellation()
+                if useTimeline { timelineStillImage = cgImage }
                 previewImage = cgImage
                 previewStatusMessage = String(localized: "预览已更新 (\(second, specifier: "%.2f")s)")
                 previewErrorMessage = nil
                 workflow.finishPreviewSuccess()
             } catch {
+                if Task.isCancelled {
+                    workflow.finishPreviewCancelled()
+                    return
+                }
                 let logURL = outputURL.map { RenderLogger.resolvedLogURL(for: $0) }
                 let failedURL = Self.failedAssetURL(from: error, urls: urls)
                 let previewFailedAssetNames = failedURL.map { [$0.lastPathComponent] } ?? []
@@ -372,22 +388,15 @@ extension ExportViewModel {
     }
 
     func schedulePreviewRegeneration() {
-        guard timelinePreviewEnabled else { return }
-        guard !isBusy else { return }
-        guard !imageURLs.isEmpty else { return }
-        guard isSettingsValid else { return }
-        guard previewTask == nil else { return }
-
-        previewTask = Task { [weak self] in
-            guard let self else { return }
+        guard canPlayTimeline, !timelinePlayback.isPlaying else { return }
+        timelineStillDebounceTask?.cancel()
+        timelineStillDebounceTask = Task { [weak self] in
             do {
-                try await Task.sleep(nanoseconds: 150_000_000)
+                try await Task.sleep(for: .milliseconds(90))
+                self?.generatePreview()
             } catch {
-                previewTask = nil
                 return
             }
-            previewTask = nil
-            generatePreview()
         }
     }
 
@@ -426,62 +435,18 @@ extension ExportViewModel {
     func setTimelinePreviewEnabled(_ enabled: Bool) {
         timelinePreviewEnabled = enabled
         if !enabled {
+            invalidateTimelinePlayback()
             stopAudioPreview()
             stopShutterSoundPreview()
         }
     }
 
-    func interactivePreviewSettings(from settings: RenderSettings) -> RenderSettings {
-        let maxDimension: CGFloat = 1280
-        let width = settings.outputSize.width
-        let height = settings.outputSize.height
-        let currentMax = max(width, height)
-        guard currentMax > maxDimension else { return settings }
-
-        let scale = maxDimension / currentMax
-        let proxyWidth = max(2, Int((width * scale).rounded()) / 2 * 2)
-        let proxyHeight = max(2, Int((height * scale).rounded()) / 2 * 2)
-        let scaleFactor = Double(scale)
-        let scaledLayout = LayoutSettings(
-            horizontalMargin: max(1, settings.layout.horizontalMargin * scaleFactor),
-            topMargin: max(1, settings.layout.topMargin * scaleFactor),
-            bottomMargin: max(1, settings.layout.bottomMargin * scaleFactor),
-            innerPadding: max(1, settings.layout.innerPadding * scaleFactor)
-        )
-        let scaledPlate = PlateSettings(
-            enabled: settings.plate.enabled,
-            height: max(1, settings.plate.height * scaleFactor),
-            baselineOffset: max(1, settings.plate.baselineOffset * scaleFactor),
-            fontSize: max(8, settings.plate.fontSize * scaleFactor),
-            fontStyle: settings.plate.fontStyle,
-            placement: settings.plate.placement,
-            templateText: settings.plate.templateText
-        )
-
-        return RenderSettings(
-            outputSize: CGSize(width: proxyWidth, height: proxyHeight),
-            fps: settings.fps,
-            imageDuration: settings.imageDuration,
-            transitionDuration: settings.transitionDuration,
-            transitionEnabled: settings.transitionEnabled,
-            transitionStyle: settings.transitionStyle,
-            transitionDipDuration: settings.transitionDipDuration,
-            orientationStrategy: settings.orientationStrategy,
-            enableKenBurns: settings.enableKenBurns,
-            kenBurnsIntensity: settings.kenBurnsIntensity,
-            prefetchRadius: settings.prefetchRadius,
-            prefetchMaxConcurrent: settings.prefetchMaxConcurrent,
-            layout: scaledLayout,
-            plate: scaledPlate,
-            canvas: settings.canvas,
-            audioTrack: settings.audioTrack,
-            shutterSoundTrack: settings.shutterSoundTrack,
-            watermark: settings.watermark
-        )
-    }
-
     func startExport(request: ExportRequest, fromRetry: Bool) {
         guard workflow.beginExport(isRetry: fromRetry) else { return }
+        pauseTimelinePlayback()
+        timelinePlayback.suspendPrefetch()
+        stopAudioPreview()
+        stopShutterSoundPreview()
 
         failedAssetNames = []
         failedAssetIDs = []
@@ -637,7 +602,7 @@ extension ExportViewModel {
         }
     }
 
-    private static func failedAssetURL(from error: Error, urls: [URL]) -> URL? {
+    static func failedAssetURL(from error: Error, urls: [URL]) -> URL? {
         guard let renderError = error as? RenderEngineError,
               case let .assetLoadFailed(index, _) = renderError,
               urls.indices.contains(index) else { return nil }

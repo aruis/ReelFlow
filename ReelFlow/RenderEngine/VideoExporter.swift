@@ -91,8 +91,8 @@ final class VideoExporter {
         writer.startSession(atSourceTime: .zero)
 
         let fps = settings.fps
-        let totalFrames = Int((timeline.totalDuration * TimeInterval(fps)).rounded(.up))
-        let frameDuration = CMTime(value: 1, timescale: fps)
+        let frames = TimelineFrames(timeline: timeline, fps: fps)
+        let totalFrames = frames.count
         let metricInterval = max(Int(fps), 1)
         let progressInterval = max(Int(fps / 4), 1)
         let assetProvider = AssetProvider(
@@ -122,24 +122,19 @@ final class VideoExporter {
                 try await Task.sleep(nanoseconds: 2_000_000)
             }
 
-            let frameTime = CMTimeMultiply(frameDuration, multiplier: Int32(frameIndex))
-            let second = Double(frameIndex) / Double(fps)
-            let snapshot = timeline.snapshot(at: second)
+            let frameTime = CMTime(value: Int64(frameIndex), timescale: fps)
+            let snapshot = frames.snapshot(for: frameIndex)
             if settings.prefetchRadius > 0, let maxClipIndex = snapshot.layers.map(\.clipIndex).max() {
                 await assetProvider.prefetch(around: maxClipIndex, radius: settings.prefetchRadius)
             }
 
             let loadStart = DispatchTime.now().uptimeNanoseconds
-            var layerClips: [(TimelineLayer, ComposedClip)] = []
-            layerClips.reserveCapacity(snapshot.layers.count)
-            for layer in snapshot.layers {
-                do {
-                    let clip = try await clipCache.clip(for: layer.clipIndex)
-                    layerClips.append((layer, clip))
-                } catch {
-                    await logger.log("clip build failed at index \(layer.clipIndex): \(error.localizedDescription)")
-                    throw VideoExporterError.assetLoadFailed(layer.clipIndex, error.localizedDescription)
-                }
+            let layerClips: [(TimelineLayer, ComposedClip)]
+            do {
+                layerClips = try await clipCache.layers(for: snapshot)
+            } catch RenderEngineError.assetLoadFailed(let index, let message) {
+                await logger.log("clip build failed at index \(index): \(message)")
+                throw VideoExporterError.assetLoadFailed(index, message)
             }
             loadStageNanos &+= DispatchTime.now().uptimeNanoseconds &- loadStart
 
@@ -200,6 +195,7 @@ final class VideoExporter {
         }
 
         try Task.checkCancellation()
+        writer.endSession(atSourceTime: CMTime(value: Int64(totalFrames), timescale: fps))
         input.markAsFinished()
         await writer.finishWriting()
         try Task.checkCancellation()

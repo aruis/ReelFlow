@@ -21,11 +21,30 @@ actor ClipCache {
         }
 
         let asset = try await provider.asset(for: index)
+        try Task.checkCancellation()
+        if let cached = storage[index] {
+            touch(index)
+            return cached
+        }
         let clip = composer.makeClip(asset)
         storage[index] = clip
         order.append(index)
         evictIfNeeded()
         return clip
+    }
+
+    func layers(for snapshot: TimelineSnapshot) async throws -> [(TimelineLayer, ComposedClip)] {
+        var result: [(TimelineLayer, ComposedClip)] = []
+        for layer in snapshot.layers {
+            do {
+                result.append((layer, try await clip(for: layer.clipIndex)))
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                throw RenderEngineError.assetLoadFailed(index: layer.clipIndex, message: error.localizedDescription)
+            }
+        }
+        return result
     }
 
     var cachedCount: Int {

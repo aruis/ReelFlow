@@ -186,7 +186,7 @@ struct PlateSimpleElement: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
-struct RenderEditorConfig: Sendable {
+struct RenderEditorConfig: Sendable, Equatable {
     private static let minimumTransitionGap = 0.05
 
     var outputWidth: Int = 1920

@@ -8,6 +8,14 @@ final class ProjectOpenEvents: NSObject, NSApplicationDelegate, ObservableObject
     var reopenWorkspace: (() -> Void)?
     var visibleWorkspaces = 0
 
+    #if DEBUG
+    var timelineVerificationWindow: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        openTimelineVerificationWindow()
+    }
+    #endif
+
     func application(_ application: NSApplication, open urls: [URL]) {
         let projects = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "reelflow" }
         guard !projects.isEmpty else { return }
