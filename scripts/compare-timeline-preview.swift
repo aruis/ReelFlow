@@ -65,7 +65,7 @@ generator.appliesPreferredTrackTransform = true
 let pairsData = Data((ProcessInfo.processInfo.environment["REELFLOW_PREVIEW_MOTION_PAIRS"] ?? "[]").utf8)
 let motionPairs = try JSONDecoder().decode([[Int64]].self, from: pairsData)
 let motionFrames = Set(motionPairs.flatMap { $0 })
-var motionPixels: [Int64: [UInt8]] = [:]
+var motionPixels: [Int64: (preview: [UInt8], reference: [UInt8])] = [:]
 var passed = true
 
 for path in arguments.dropFirst(5) {
@@ -78,8 +78,9 @@ for path in arguments.dropFirst(5) {
     let requested = CMTime(value: frame, timescale: fps)
     let (decoded, time) = try await generator.image(at: requested)
     let previewPixels = pixels(preview, width: width, height: height)
-    let diff = difference(previewPixels, pixels(decoded, width: width, height: height))
-    if motionFrames.contains(frame) { motionPixels[frame] = previewPixels }
+    let referencePixels = pixels(decoded, width: width, height: height)
+    let diff = difference(previewPixels, referencePixels)
+    if motionFrames.contains(frame) { motionPixels[frame] = (previewPixels, referencePixels) }
     print(String(format: "Frame %3lld at %6.3fs  mean=%.4f  P95=%.4f", frame, time.seconds, diff.mean, diff.p95))
     if time != requested || diff.mean > 0.05 || diff.p95 > 0.16 { passed = false }
 }
@@ -87,8 +88,15 @@ for pair in motionPairs {
     guard pair.count == 2, let early = motionPixels[pair[0]], let late = motionPixels[pair[1]] else {
         fatalError("Motion pair lacks a captured drawable")
     }
-    let change = difference(early, late).mean
-    print(String(format: "Motion frames %lld→%lld, normalized RGB change=%.4f", pair[0], pair[1], change))
-    if change == 0 { passed = false }
+    let previewChange = difference(early.preview, late.preview).mean
+    let referenceChange = difference(early.reference, late.reference).mean
+    // The motion preset deliberately selects a stationary profile for some photos.
+    // Allow a small difference between two decoded poses from H.264 compression.
+    let stationary = referenceChange < 0.002 && previewChange < 0.002
+    print(String(
+        format: "Motion frames %lld→%lld, preview=%.4f reference=%.4f %@",
+        pair[0], pair[1], previewChange, referenceChange, stationary ? "hold" : "moving"
+    ))
+    if referenceChange >= 0.002 && previewChange == 0 { passed = false }
 }
 if !passed { exit(1) }
