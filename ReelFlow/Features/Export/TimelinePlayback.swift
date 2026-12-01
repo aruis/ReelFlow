@@ -242,14 +242,17 @@ final class TimelinePlayback: ObservableObject {
                 repeat {
                     try Task.checkCancellation()
                     guard let surface, surface.isAvailableForPlayback else { throw SurfaceHidden() }
-                    if surface.present(image, targetHost: targetHost, captureURL: captureURL, didPresent: { [weak surface] time in
-                        guard delivery.active, index > delivery.lastPresented else { return }
-                        if time != nil || surface?.reportsPresentation == false {
-                            record(time)
-                        } else {
-                            delivery.lateFrames += 1
+                    if surface.present(
+                        image, frame: index, targetHost: targetHost, captureURL: captureURL,
+                        didPresent: { [weak surface] time in
+                            guard delivery.active, index > delivery.lastPresented else { return }
+                            if time != nil || surface?.reportsPresentation == false {
+                                record(time)
+                            } else {
+                                delivery.lateFrames += 1
+                            }
                         }
-                    }) { break }
+                    ) { break }
                     if CACurrentMediaTime() >= deadline {
                         delivery.lateFrames += 1
                         #if DEBUG
@@ -303,7 +306,7 @@ final class TimelinePlayback: ObservableObject {
             // Keep the same confirmation while giving the compositor a new drawable.
             let now = CACurrentMediaTime()
             if now >= nextSubmission,
-               view.present(image, targetHost: targetHost, captureURL: captureURL, didPresent: confirmation.receive) {
+               view.present(image, frame: frame, targetHost: targetHost, captureURL: captureURL, didPresent: confirmation.receive) {
                 nextSubmission = now + 1.0 / 30.0
             }
             try await Task.sleep(for: .milliseconds(2))

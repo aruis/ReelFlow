@@ -51,6 +51,7 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
 
     private struct FrameSubmission {
         let id: Int
+        let frame: Int
         let generation: Int
         let image: CGImage
         let targetHost: TimeInterval?
@@ -182,6 +183,7 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
     @discardableResult
     func present(
         _ image: CGImage,
+        frame: Int,
         targetHost: TimeInterval? = nil,
         captureURL: URL? = nil,
         didPresent: @escaping @MainActor (TimeInterval?) -> Void
@@ -196,7 +198,7 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
         }
         nextSubmission += 1
         pending = FrameSubmission(
-            id: nextSubmission, generation: presentationGeneration, image: image,
+            id: nextSubmission, frame: frame, generation: presentationGeneration, image: image,
             targetHost: targetHost, captureURL: captureURL,
             revision: revision, completion: didPresent
         )
@@ -227,7 +229,9 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
                 lastResult = result
                 #if DEBUG
                 if time == nil {
-                    TimelinePreviewDiagnostics.reportDeliveryIssue("submission=\(submission.id) \(presentationState)")
+                    TimelinePreviewDiagnostics.reportDeliveryIssue(
+                        "submission=\(submission.id) media-frame=\(submission.frame) \(presentationState)"
+                    )
                 }
                 #endif
                 if submission.revision == revision, time != nil, submission.id > lastPresentedSubmission {
@@ -283,7 +287,7 @@ private final class TimelineMetalPresenter {
             #endif
             drawable.addPresentedHandler { drawable in
                 let time = drawable.presentedTime
-                finished(time > 0 ? time : nil, time > 0 ? "presented" : "discarded-by-compositor")
+                finished(time > 0 ? time : nil, time > 0 ? "presented" : "no-presentation-timestamp")
                 #if DEBUG
                 if time > 0 { readback?.write() }
                 #endif
