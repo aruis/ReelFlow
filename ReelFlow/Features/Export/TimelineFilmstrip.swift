@@ -100,15 +100,17 @@ struct TimelineViewport: Equatable {
 
 struct TimelinePointerInteraction {
     static let dragThreshold: CGFloat = 3
-    private var startedOnPlayhead: Bool?
+    private var startedInScrubArea: Bool?
     private(set) var isDragging = false
     private(set) var wasPlaying = false
 
-    mutating func update(startX: CGFloat, playheadX: CGFloat, distance: CGFloat, wasPlaying: Bool) -> Bool {
-        if startedOnPlayhead == nil {
-            startedOnPlayhead = abs(startX - playheadX) <= 8
+    mutating func update(
+        startX: CGFloat, playheadX: CGFloat, startsInPhotoRow: Bool, distance: CGFloat, wasPlaying: Bool
+    ) -> Bool {
+        if startedInScrubArea == nil {
+            startedInScrubArea = startsInPhotoRow || abs(startX - playheadX) <= 8
         }
-        if !isDragging, startedOnPlayhead == true, distance >= Self.dragThreshold {
+        if !isDragging, startedInScrubArea == true, distance >= Self.dragThreshold {
             self.wasPlaying = wasPlaying
             isDragging = true
         }

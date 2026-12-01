@@ -26,6 +26,34 @@ extension ExportViewModel {
         seekTimeline(to: frames.second(for: target), interactive: true)
     }
 
+    func beginTimelineScrub() {
+        pauseTimelinePlayback()
+        cancelTimelineStill()
+        stopAudioPreview()
+        stopShutterSoundPreview()
+        previewErrorMessage = nil
+        timelinePlayback.beginScrubbing()
+    }
+
+    func scrubTimeline(to frame: Int) {
+        guard canPlayTimeline else { return }
+        let renderer = timelinePlayback.renderer ?? timelinePlayback.prepare(urls: imageURLs, settings: currentRenderSettings)
+        let target = min(max(frame, 0), renderer.frames.count - 1)
+        #if DEBUG
+        TimelinePreviewDiagnostics.didRequestScrubFrame(target)
+        #endif
+        previewSecond = renderer.frames.second(for: target)
+        timelinePlayback.scrub(to: target, renderer: renderer)
+    }
+
+    func endTimelineScrub(resumingPlayback: Bool) {
+        if resumingPlayback {
+            startTimelinePlayback(at: previewSecond, requestedAt: CACurrentMediaTime())
+        } else {
+            timelinePlayback.finishScrubbing { [weak self] in self?.generatePreview() }
+        }
+    }
+
     func stepTimeline(by offset: Int) {
         guard let frames = timelinePreviewFrames else { return }
         seekTimelineFrame(frames.index(at: timelinePlayback.cursor ?? previewSecond) + offset)
@@ -70,6 +98,7 @@ extension ExportViewModel {
 
     func seekTimeline(to second: TimeInterval, syncAudio: Bool = true, interactive: Bool = false) {
         pauseTimelinePlayback()
+        timelinePlayback.cancelScrubbing()
         if interactive {
             // Keep an in-flight render and coalesce rapid requests to the latest frame.
             timelineStillDebounceTask?.cancel()

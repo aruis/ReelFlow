@@ -28,6 +28,9 @@ struct TimelineScrollInput: NSViewRepresentable {
             super.viewDidMoveToWindow()
             removeMonitor()
             guard window != nil else { return }
+            #if DEBUG
+            TimelineScrubVerification.schedule(from: self)
+            #endif
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak self] event in
                 guard let self, let window, window === event.window else { return event }
                 let point = convert(event.locationInWindow, from: nil)

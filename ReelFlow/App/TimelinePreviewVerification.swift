@@ -33,6 +33,7 @@ extension ProjectOpenEvents {
         )
         window.title = "ReelFlow Timeline Verification"
         window.isRestorable = false
+        TimelineScrubVerification.window = window
         window.contentViewController = NSHostingController(rootView: TimelineVerificationWorkspace())
         timelineVerificationWindow = window
         window.center()

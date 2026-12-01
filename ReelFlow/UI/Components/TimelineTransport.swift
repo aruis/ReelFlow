@@ -338,22 +338,43 @@ struct TimelineTransport: View {
                     .onChanged { gesture in
                         guard viewModel.canPlayTimeline else { return }
                         if !stripFocused { stripFocused = true }
+                        let wasDragging = pointer.isDragging
                         guard pointer.update(
                             startX: gesture.startLocation.x, playheadX: playheadX,
+                            startsInPhotoRow: gesture.startLocation.y < photoHeight,
                             distance: abs(gesture.translation.width), wasPlaying: playback.isPlaying
                         ) else { return }
-                        seek(at: gesture.location.x, frames: frames, width: width)
+                        if !wasDragging { viewModel.beginTimelineScrub() }
+                        let target = frame(at: gesture.location.x, frames: frames, width: width)
+                        if !wasDragging || viewModel.previewSecond != frames.second(for: target) {
+                            viewModel.scrubTimeline(to: target)
+                        }
                     }
                     .onEnded { gesture in
                         guard viewModel.canPlayTimeline else {
                             pointer = TimelinePointerInteraction()
                             return
                         }
-                        let distance = hypot(gesture.translation.width, gesture.translation.height)
-                        if pointer.shouldSeekOnRelease(distance: distance) {
-                            seek(at: gesture.location.x, frames: frames, width: width)
+                        let target = frame(at: gesture.location.x, frames: frames, width: width)
+                        if pointer.isDragging {
+                            if viewModel.previewSecond != frames.second(for: target) {
+                                viewModel.scrubTimeline(to: target)
+                            }
+                            let shouldResume = pointer.finish()
+                            #if DEBUG
+                            TimelinePreviewDiagnostics.didReleaseScrub(
+                                frame: target, willResumePlayback: shouldResume,
+                                primaryButtonDown: NSEvent.pressedMouseButtons & 1 != 0
+                            )
+                            #endif
+                            viewModel.endTimelineScrub(resumingPlayback: shouldResume)
+                        } else {
+                            let distance = hypot(gesture.translation.width, gesture.translation.height)
+                            if pointer.shouldSeekOnRelease(distance: distance) {
+                                viewModel.seekTimelineFrame(target)
+                            }
+                            _ = pointer.finish()
                         }
-                        if pointer.finish() { viewModel.toggleTimelinePlayback() }
                     }
             )
             .focusable()
@@ -435,12 +456,9 @@ struct TimelineTransport: View {
         viewport.x(for: second / duration, width: width) + edge
     }
 
-    private func seek(at x: CGFloat, frames: TimelineFrames, width: CGFloat) {
+    private func frame(at x: CGFloat, frames: TimelineFrames, width: CGFloat) -> Int {
         let second = viewport.fraction(at: x - edge, width: width) * duration
-        let frame = frames.index(at: second)
-        if playback.isPlaying || viewModel.previewSecond != frames.second(for: frame) {
-            viewModel.seekTimelineFrame(frame)
-        }
+        return frames.index(at: second)
     }
 
     private func controlAnchor(width: CGFloat) -> CGFloat {

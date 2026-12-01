@@ -104,6 +104,28 @@ enum TimelinePreviewDiagnostics {
         write("timeline-verification group=\(name) first=\(first) last=\(last)")
     }
 
+    static func didRequestScrubFrame(_ frame: Int) {
+        guard trace else { return }
+        write(String(format: "timeline-preview scrub-request frame=%d host=%.6f", frame, CACurrentMediaTime()))
+    }
+
+    static func didApplyScrubFrame(_ frame: Int, hasImage: Bool, primaryButtonDown: Bool) {
+        guard trace else { return }
+        write(String(
+            format: "timeline-preview scrub-applied frame=%d contents=%d primary_down=%d driver_down=%d host=%.6f",
+            frame, hasImage ? 1 : 0, primaryButtonDown ? 1 : 0,
+            TimelineScrubVerification.driverButtonDown ? 1 : 0, CACurrentMediaTime()
+        ))
+    }
+
+    static func didReleaseScrub(frame: Int, willResumePlayback: Bool, primaryButtonDown: Bool) {
+        guard trace else { return }
+        write(String(
+            format: "timeline-preview scrub-release frame=%d resume=%d primary_down=%d host=%.6f",
+            frame, willResumePlayback ? 1 : 0, primaryButtonDown ? 1 : 0, CACurrentMediaTime()
+        ))
+    }
+
     static func reportSlowRender(frame: Int, duration: TimeInterval) {
         if traceFrames {
             write(String(format: "timeline-preview slow-render=%d elapsed_ms=%.3f", frame, duration * 1000))
