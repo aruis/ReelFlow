@@ -9,6 +9,18 @@ enum TimelinePreviewDiagnostics {
         .map { URL(fileURLWithPath: $0, isDirectory: true) }
     private static var captureGroups: [Int: String] = [:]
     private static var presentedGroups: Set<String> = []
+    private static var groupRanges: [String: CaptureGroup] = [:]
+
+    struct CaptureGroup {
+        let name: String
+        let first: Int
+        let last: Int
+    }
+
+    static func captureGroup(for frame: Int) -> CaptureGroup? {
+        guard let name = captureGroups[frame] else { return nil }
+        return groupRanges[name]
+    }
     private static let traceFrames = ProcessInfo.processInfo.arguments.contains("-timeline-preview-trace-frames")
     #endif
 
@@ -60,6 +72,7 @@ enum TimelinePreviewDiagnostics {
     #if DEBUG
     static func setCaptureGroups(for frames: TimelineFrames, motionEnabled: Bool) {
         captureGroups = [:]
+        groupRanges = [:]
         presentedGroups = []
         let halfFade = frames.timeline.transitionDuration / 2
         for clip in frames.timeline.clips.dropLast() {
@@ -101,6 +114,7 @@ enum TimelinePreviewDiagnostics {
     private static func registerCaptureGroup(_ name: String, indices: [Int]) {
         guard let first = indices.first, let last = indices.last else { return }
         for index in indices { captureGroups[index] = name }
+        groupRanges[name] = CaptureGroup(name: name, first: first, last: last)
         write("timeline-verification group=\(name) first=\(first) last=\(last)")
     }
 

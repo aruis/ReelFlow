@@ -45,7 +45,7 @@ func difference(_ preview: [UInt8], _ export: [UInt8]) -> (mean: Double, p95: Do
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-guard arguments.count >= 6, let fps = Int32(arguments[1]), let count = Int64(arguments[2]),
+guard arguments.count >= 5, let fps = Int32(arguments[1]), let count = Int64(arguments[2]),
       let sourceWidth = Double(arguments[3]), let sourceHeight = Double(arguments[4]),
       sourceWidth > 0, sourceHeight > 0 else {
     fatalError("Usage: compare-timeline-preview.swift REFERENCE.mp4 FPS FRAME_COUNT WIDTH HEIGHT DRAWABLE.png ...")
@@ -62,6 +62,92 @@ let generator = AVAssetImageGenerator(asset: asset)
 generator.requestedTimeToleranceBefore = .zero
 generator.requestedTimeToleranceAfter = .zero
 generator.appliesPreferredTrackTransform = true
+struct WindowPlan: Decodable {
+    struct Sample: Decodable {
+        let group: String
+        let file: String
+        let first: Int64
+        let last: Int64
+    }
+
+    let samples: [Sample]
+    let groups: [String]
+}
+
+func readImage(at path: String) -> CGImage? {
+    let url = URL(fileURLWithPath: path)
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+}
+
+@MainActor
+func compareWindowSamples(_ plan: WindowPlan) async throws -> Bool {
+    var matched: Set<String> = []
+    var poses: [String: (preview: [UInt8], reference: [UInt8])] = [:]
+    var mismatched = 0
+    for sample in plan.samples {
+        guard let image = readImage(at: sample.file), sample.first <= sample.last else {
+            print("Window sample unreadable: \(sample.file)")
+            mismatched += 1
+            continue
+        }
+        let preview = pixels(image, width: width, height: height)
+        var best: (frame: Int64, mean: Double, p95: Double, reference: [UInt8])?
+        for frame in sample.first...sample.last {
+            let requested = CMTime(value: frame, timescale: fps)
+            let (decoded, time) = try await generator.image(at: requested)
+            guard time == requested else { continue }
+            let ref = pixels(decoded, width: width, height: height)
+            let diff = difference(preview, ref)
+            if best.map({ diff.mean < $0.mean }) ?? true {
+                best = (frame, diff.mean, diff.p95, ref)
+            }
+        }
+        guard let best else {
+            print("Window sample has no frame-exact MP4 candidate: \(sample.file)")
+            mismatched += 1
+            continue
+        }
+        let accepted = best.mean <= 0.05 && best.p95 <= 0.16
+        print(String(
+            format: "Window %@ [%lld,%lld] → %lld mean=%.4f P95=%.4f %@",
+            sample.group, sample.first, sample.last, best.frame, best.mean, best.p95, accepted ? "match" : "mismatch"
+        ))
+        if accepted {
+            matched.insert(sample.group)
+            if sample.group.contains("-motion-"), poses[sample.group] == nil {
+                poses[sample.group] = (preview, best.reference)
+            }
+        } else {
+            mismatched += 1
+        }
+    }
+    var motionFailed = false
+    var posePairs = 0
+    for name in plan.groups where name.hasSuffix("-motion-early") {
+        let later = String(name.dropLast("early".count)) + "late"
+        guard let early = poses[name], let late = poses[later] else { continue }
+        let actual = difference(early.preview, late.preview).mean
+        let expected = difference(early.reference, late.reference).mean
+        print(String(format: "Window pose pair %@ actual=%.4f reference=%.4f", name, actual, expected))
+        posePairs += 1
+        if expected >= 0.002 && actual == 0 { motionFailed = true }
+    }
+    let missing = plan.groups.filter { !matched.contains($0) }
+    let boundaries = plan.groups.filter { !$0.contains("-motion-") }
+    let covered = boundaries.filter { matched.contains($0) }.count
+    print("Window boundary matches=\(covered)/\(boundaries.count). "
+          + "All groups=\(plan.groups.count - missing.count)/\(plan.groups.count). "
+          + "Unmatched samples=\(mismatched). Motion pairs=\(posePairs).")
+    if !missing.isEmpty { print("Window groups without matching pixels: " + missing.joined(separator: ", ")) }
+    return missing.isEmpty && mismatched == 0 && !motionFailed
+}
+
+if let plan = ProcessInfo.processInfo.environment["REELFLOW_PREVIEW_WINDOW_PLAN"] {
+    let windowPlan = try JSONDecoder().decode(WindowPlan.self, from: Data(plan.utf8))
+    exit(try await compareWindowSamples(windowPlan) ? 0 : 1)
+}
+
 let pairsData = Data((ProcessInfo.processInfo.environment["REELFLOW_PREVIEW_MOTION_PAIRS"] ?? "[]").utf8)
 let motionPairs = try JSONDecoder().decode([[Int64]].self, from: pairsData)
 let motionFrames = Set(motionPairs.flatMap { $0 })

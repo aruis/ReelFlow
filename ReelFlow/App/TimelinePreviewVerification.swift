@@ -35,6 +35,13 @@ extension ProjectOpenEvents {
         window.isRestorable = false
         TimelineScrubVerification.window = window
         window.contentViewController = NSHostingController(rootView: TimelineVerificationWorkspace())
+        if ProcessInfo.processInfo.environment["REELFLOW_PREVIEW_WINDOW_CAPTURE_DIRECTORY"] != nil {
+            // NSHostingController can otherwise start from the compact import
+            // layout's fitting height, clipping most of the playback surface.
+            let contentSize = NSSize(width: 1_200, height: 760)
+            window.contentMinSize = contentSize
+            window.setContentSize(contentSize)
+        }
         timelineVerificationWindow = window
         window.center()
         NSApp.activate()
@@ -104,6 +111,17 @@ extension ContentView {
 
                 if ProcessInfo.processInfo.arguments.contains("-timeline-preview-trace-frames") {
                     TimelinePreviewDiagnostics.setCaptureGroups(for: frames, motionEnabled: settings.enableKenBurns)
+                    var windowCapture: TimelineVisibleWindowCapture?
+                    if let directory = environment["REELFLOW_PREVIEW_WINDOW_CAPTURE_DIRECTORY"],
+                       let view = playback.surface as? TimelinePreviewView {
+                        do {
+                            windowCapture = try await TimelineVisibleWindowCapture(
+                                view: view, directory: URL(fileURLWithPath: directory, isDirectory: true)
+                            )
+                        } catch {
+                            TimelinePreviewDiagnostics.write("timeline-window unavailable \(error.localizedDescription)")
+                        }
+                    }
                     TimelinePreviewDiagnostics.write("timeline-verification full-playback")
                     viewModel.previewSecond = 0
                     viewModel.toggleTimelinePlayback()
@@ -113,11 +131,33 @@ extension ContentView {
                             viewModel.pauseTimelinePlayback()
                             throw VerificationError.windowNotVisible(playback.surface?.presentationState ?? "no-surface")
                         }
-                        try await Task.sleep(for: .milliseconds(40))
+                        if let sampler = windowCapture, let second = playback.cursor {
+                            let frame = frames.index(at: second)
+                            if frame < frames.count - 1, let group = TimelinePreviewDiagnostics.captureGroup(for: frame) {
+                                do {
+                                    try await sampler.sample(group, near: frame) {
+                                        playback.cursor.map { frames.index(at: $0) }
+                                    }
+                                } catch {
+                                    TimelinePreviewDiagnostics.write("timeline-window stopped \(error.localizedDescription)")
+                                    windowCapture = nil
+                                }
+                            }
+                        }
+                        try await Task.sleep(for: .milliseconds(windowCapture == nil ? 40 : 12))
                     }
                     guard viewModel.previewSecond == frames.duration else {
                         TimelinePreviewDiagnostics.write("timeline-verification failed playback did not reach end \(viewModel.previewErrorMessage ?? "")")
                         return
+                    }
+                    if let sampler = windowCapture, let group = TimelinePreviewDiagnostics.captureGroup(for: frames.count - 1) {
+                        // Sample the actual resting window after the final state settles.
+                        try await Task.sleep(for: .milliseconds(200))
+                        do {
+                            try await sampler.sample(group, near: frames.count - 1) { frames.count - 1 }
+                        } catch {
+                            TimelinePreviewDiagnostics.write("timeline-window terminal unavailable \(error.localizedDescription)")
+                        }
                     }
                     if environment["REELFLOW_PREVIEW_CAPTURE_DIRECTORY"] != nil {
                         let reference = outputURL.appendingPathComponent("reference.mp4")

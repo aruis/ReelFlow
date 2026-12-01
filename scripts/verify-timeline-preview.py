@@ -67,11 +67,14 @@ def check_latency(log):
 
 def check_playback(log, output, audio_configured):
     layout, = trace_records(log, "timeline-verification layout ")
-    records = [record for record in trace_records(log, "timeline-preview ") if "frame" in record]
+    records = [record for record in trace_records(log, "timeline-preview ")
+               if "frame" in record and float(record.get("presented", "0")) > 0]
     count = int(layout["frames"])
     indices = [int(record["frame"]) for record in records]
-    if len(indices) < 2 or indices != sorted(set(indices)) or indices[-1] >= count:
-        raise ValueError("Expected at least two strictly increasing presented frame indices within the export")
+    if len(indices) < 2:
+        raise ValueError(f"Metal presentation timing unavailable: {len(indices)} confirmed advancing frames")
+    if indices != sorted(set(indices)) or indices[-1] >= count:
+        raise ValueError("Expected strictly increasing Metal presentation frame indices within the export")
     terminal_confirmed = indices[-1] == count - 1
     first, last = records[0], records[-1]
     drift = ((float(last["presented"]) - float(first["presented"]))
@@ -170,6 +173,36 @@ def check_playback(log, output, audio_configured):
         raise ValueError(". ".join(errors))
 
 
+def check_window_samples(log, output):
+    layout, = trace_records(log, "timeline-verification layout ")
+    samples = list(trace_records(log, "timeline-window sample="))
+    groups = list(trace_records(log, "timeline-verification group="))
+    if not samples:
+        raise ValueError("No ScreenCaptureKit samples from the visible verification window")
+    group_ranges = {group["group"]: (int(group["first"]), int(group["last"])) for group in groups}
+    plan = []
+    for sample in samples:
+        name = sample["sample"]
+        first, last = int(sample["first"]), int(sample["last"])
+        group_first, group_last = group_ranges[name]
+        if not group_first <= first <= last <= group_last:
+            raise ValueError(f"Window sample bracket is outside its group: {name}")
+        plan.append({"group": name, "file": str(output / "window-samples" / sample["file"]),
+                     "first": first, "last": last})
+    fallbacks = list(trace_records(log, "timeline-preview presentation-fallback "))
+    first_fallback = min((int(event["media-frame"]) for event in fallbacks), default=None)
+    appkit_samples = sum(first_fallback is not None and int(sample["before"]) >= first_fallback for sample in samples)
+    print(f"Window samples={len(plan)}. Samples at or after AppKit fallback={appkit_samples}. "
+          "Metal presentation timing is assessed separately.")
+    script = Path(__file__).with_name("compare-timeline-preview.swift")
+    subprocess.run(
+        ["swift", str(script), str(output / "reference.mp4"), layout["fps"], layout["frames"],
+         layout["width"], layout["height"]],
+        check=True,
+        env={**os.environ, "REELFLOW_PREVIEW_WINDOW_PLAN": json.dumps({"samples": plan, "groups": list(group_ranges)})},
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("debug_app", type=Path, help="path to the built Debug ReelFlow.app")
@@ -179,6 +212,7 @@ def main():
     parser.add_argument("--template", type=Path, help="use the render settings from a ReelFlow JSON template")
     parser.add_argument("--only", choices=("latency", "playback", "motion"), help="run one verification phase")
     parser.add_argument("--with-motion", action="store_true", help="also verify a full playback with Ken Burns enabled")
+    parser.add_argument("--window-samples", action="store_true", help="also compare actual own-window pixels independently of Metal timing")
     parser.add_argument("--music", type=Path, help="local music to loop in the full playback comparison")
     parser.add_argument("--shutter", action="store_true", help="include the built-in shutter in the full comparison")
     args = parser.parse_args()
@@ -219,6 +253,8 @@ def main():
         if mode in ("playback", "motion"):
             arguments += ["-timeline-preview-trace-frames"]
             env["REELFLOW_PREVIEW_CAPTURE_DIRECTORY"] = str(run_dir)
+            if args.window_samples:
+                env["REELFLOW_PREVIEW_WINDOW_CAPTURE_DIRECTORY"] = str(run_dir / "window-samples")
             if mode == "motion":
                 env["REELFLOW_PREVIEW_MOTION"] = "1"
             if args.music:
@@ -236,17 +272,27 @@ def main():
         try:
             subprocess.run([*command, "--args", *arguments], check=True, timeout=180)
         except subprocess.SubprocessError as error:
+            failures.append(directory + " (app completion)")
             print(f"App launch or completion error: {error}")
+        complete = "timeline-verification done" in log.read_text()
         try:
             if mode == "latency":
                 check_latency(log)
-            elif "timeline-verification done" in log.read_text():
+            elif complete:
                 check_playback(log, run_dir, bool(args.music or args.shutter))
-            if "timeline-verification done" not in log.read_text():
+            if not complete:
                 raise ValueError("Verification ended early")
         except (ValueError, subprocess.SubprocessError) as error:
-            failures.append(directory)
+            failures.append(directory + (" (Metal)" if mode != "latency" else ""))
             print(f"{error}. Raw trace: {log}")
+        if args.window_samples and mode != "latency":
+            try:
+                if not complete:
+                    raise ValueError("Visible window playback ended early")
+                check_window_samples(log, run_dir)
+            except (ValueError, subprocess.SubprocessError) as error:
+                failures.append(directory + " (window pixels)")
+                print(f"{error}. Raw trace: {log}")
         if "environment-blocked:" in log.read_text():
             print("Desktop verification stopped because the ordinary window lost active visibility.")
             break
