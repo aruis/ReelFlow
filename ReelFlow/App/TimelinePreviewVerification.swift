@@ -88,6 +88,10 @@ extension ContentView {
                 viewModel.config.shutterSoundEnabled = environment["REELFLOW_PREVIEW_SHUTTER"] == "1"
                 centerPreviewTab = .videoTimeline
                 applyPreviewModePolicy(for: .videoTimeline)
+                if ProcessInfo.processInfo.arguments.contains("-timeline-preview-interactive") {
+                    TimelinePreviewDiagnostics.write("timeline-verification ready for interactive review")
+                    return
+                }
                 let playback = viewModel.timelinePlayback
                 try await requireVisibleVerificationWindow(playback, settle: true)
                 let settings = viewModel.currentRenderSettings
@@ -156,7 +160,7 @@ extension ContentView {
         }
     }
     private func verificationWindowIsReady(_ playback: TimelinePlayback) -> Bool {
-        NSApp.isActive && playback.surface?.window?.isKeyWindow == true && playback.surface?.isAvailableForPlayback == true
+        NSApp.isActive && (playback.surface as? TimelinePreviewView)?.window?.isKeyWindow == true && playback.surface?.isAvailableForPlayback == true
     }
 
     private func requireVisibleVerificationWindow(_ playback: TimelinePlayback, settle: Bool = false) async throws {

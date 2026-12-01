@@ -4,6 +4,116 @@
     "" : {
       "shouldTranslate" : false
     },
+    "回到播放头" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reveal Playhead"
+          }
+        }
+      }
+    },
+    "放大时间轴" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zoom In Timeline"
+          }
+        }
+      }
+    },
+    "放大时间轴（按住 Option 滚动或双指捏合）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zoom In Timeline (Option-scroll or pinch)"
+          }
+        }
+      }
+    },
+    "滚动时间轴" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scroll Timeline"
+          }
+        }
+      }
+    },
+    "照片时间轴" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photo Timeline"
+          }
+        }
+      }
+    },
+    "看这次转场" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview This Transition"
+          }
+        }
+      }
+    },
+    "第 %lld / %lld 帧" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frame %1$lld of %2$lld"
+          }
+        }
+      }
+    },
+    "第 %lld / %lld 张" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photo %1$lld of %2$lld"
+          }
+        }
+      }
+    },
+    "缩小时间轴" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zoom Out Timeline"
+          }
+        }
+      }
+    },
+    "适配全片" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fit Entire Timeline"
+          }
+        }
+      }
+    },
+    "音频波形" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Audio Waveform"
+          }
+        }
+      }
+    },
     "预览已取消" : {
       "localizations" : {
         "en" : {

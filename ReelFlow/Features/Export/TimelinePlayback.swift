@@ -4,11 +4,29 @@ import QuartzCore
 import Foundation
 
 @MainActor
+protocol TimelinePlaybackSurface: AnyObject {
+    var isAvailableForPlayback: Bool { get }
+    var displayMaxDimension: CGFloat { get }
+    var reportsPresentation: Bool { get }
+    #if DEBUG
+    var presentationState: String { get }
+    #endif
+
+    func discardQueuedPresentation()
+    func displayRestingImage()
+    func hold(_ image: CGImage?)
+    func present(
+        _ image: CGImage, frame: Int, targetHost: TimeInterval?, captureURL: URL?,
+        didPresent: @escaping @MainActor (TimeInterval?) -> Void
+    ) -> Bool
+}
+
+@MainActor
 final class TimelinePlayback: ObservableObject {
     @Published private(set) var isPlaying = false
     private(set) var cursor: TimeInterval?
     private var cursorPublishedAt: TimeInterval = 0
-    weak var surface: TimelinePreviewView?
+    weak var surface: (any TimelinePlaybackSurface)?
 
     private(set) var renderer: TimelinePreviewRenderer?
     private var task: Task<Void, Never>?
@@ -95,6 +113,7 @@ final class TimelinePlayback: ObservableObject {
 
     func play(
         at second: TimeInterval,
+        frameRange: ClosedRange<Int>? = nil,
         requestedAt: TimeInterval,
         renderer: TimelinePreviewRenderer,
         onAudioFailure: @escaping @MainActor (Error) -> Void,
@@ -103,7 +122,9 @@ final class TimelinePlayback: ObservableObject {
         guard !isPlaying else { return }
         let frames = renderer.frames
         let selectedFrame = frames.index(at: second)
-        let start = second >= frames.duration ? 0 : selectedFrame
+        let start = frameRange?.lowerBound ?? (second >= frames.duration ? 0 : selectedFrame)
+        let last = frameRange?.upperBound ?? (frames.count - 1)
+        let end = frames.second(for: frameRange == nil ? frames.count : last)
         cursor = frames.second(for: start)
         cursorPublishedAt = 0
         isPlaying = true
@@ -113,12 +134,13 @@ final class TimelinePlayback: ObservableObject {
             guard let self else { return }
             do {
                 try await run(
-                    from: start, requestedAt: requestedAt, renderer: renderer,
+                    from: start, through: last, until: end, showsStartFrame: frameRange != nil,
+                    requestedAt: requestedAt, renderer: renderer,
                     audioTask: audioTask, onAudioFailure: onAudioFailure
                 )
                 try Task.checkCancellation()
                 pause()
-                onStop(frames.duration, nil)
+                onStop(end, nil)
             } catch {
                 guard !Task.isCancelled else { return }
                 let stoppedAt = cursor ?? second
@@ -130,6 +152,9 @@ final class TimelinePlayback: ObservableObject {
 
     private func run(
         from start: Int,
+        through last: Int,
+        until end: TimeInterval,
+        showsStartFrame: Bool,
         requestedAt: TimeInterval,
         renderer: TimelinePreviewRenderer,
         audioTask: Task<AVPlayer, Error>?,
@@ -140,7 +165,7 @@ final class TimelinePlayback: ObservableObject {
         let startSecond = frames.second(for: start)
         let audioStart = CMTime(value: Int64(start), timescale: frames.fps)
         let resolutionCeiling = min(highResolution, max(lowResolution, surface?.displayMaxDimension ?? highResolution))
-        let firstFrame = audioTask == nil ? min(start + 1, frames.count - 1) : start
+        let firstFrame = audioTask == nil && !showsStartFrame ? min(start + 1, last) : start
         let initial = try await renderer.frame(firstFrame, maxDimension: resolutionCeiling)
         await prefetch(around: firstFrame, in: renderer)
         let player: AVPlayer?
@@ -187,11 +212,11 @@ final class TimelinePlayback: ObservableObject {
         defer { delivery.active = false }
         var lastRequested = firstFrame
         let framePeriod = 1 / Double(frames.fps)
-        while lastRequested < frames.count - 1 {
+        while lastRequested < last {
             try Task.checkCancellation()
             guard surface?.isAvailableForPlayback == true else { throw SurfaceHidden() }
             let currentSecond = startSecond + CACurrentMediaTime() - startHost
-            let index = max(lastRequested + 1, frames.index(at: currentSecond))
+            let index = min(max(lastRequested + 1, frames.index(at: currentSecond)), last)
             let mediaTime = frames.second(for: index)
             let targetHost = startHost + mediaTime - startSecond
             if delivery.lateFrames >= 3 { delivery.reducedResolution = true }
@@ -227,7 +252,7 @@ final class TimelinePlayback: ObservableObject {
                 )
                 delivery.lastPresented = index
             }
-            if delivery.lastPresented == start || index == frames.count - 1 {
+            if delivery.lastPresented == start || index == last {
                 let presentation = try await present(image, frame: index, requestedAt: requestedAt, targetHost: targetHost)
                 if let presentation {
                     record(presentation.time)
@@ -266,7 +291,7 @@ final class TimelinePlayback: ObservableObject {
             lastRequested = index
             await prefetch(around: index, in: renderer)
         }
-        let remaining = startHost + frames.duration - startSecond - CACurrentMediaTime()
+        let remaining = startHost + end - startSecond - CACurrentMediaTime()
         if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
     }
 

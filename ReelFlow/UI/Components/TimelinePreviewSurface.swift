@@ -33,7 +33,7 @@ struct TimelinePreviewSurface: NSViewRepresentable {
 
 /// A drawable's presentedTime is in the host clock domain and is only
 /// reported after the display server presents that drawable.
-final class TimelinePreviewView: NSView, MTKViewDelegate {
+final class TimelinePreviewView: NSView, MTKViewDelegate, TimelinePlaybackSurface {
     weak var playback: TimelinePlayback?
     var togglePlayback: ((TimeInterval) -> Bool)?
     private var keyMonitor: Any?

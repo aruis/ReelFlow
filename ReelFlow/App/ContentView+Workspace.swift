@@ -997,20 +997,10 @@ extension ContentView {
     }
 
     var videoPreviewPanel: some View {
-        let videoDuration = max(viewModel.previewMaxSecond, 0)
-        let settings = viewModel.currentRenderSettings
-        let timeline = TimelineEngine(itemCount: max(viewModel.imageURLs.count, 1), settings: settings)
-        let audioSegments = audioTimelineSegments(
-            videoDuration: videoDuration,
-            audioDuration: viewModel.selectedAudioDuration,
-            loopEnabled: viewModel.config.audioLoopEnabled
-        )
-        return VideoTimelinePreviewPanel(
+        VideoTimelinePreviewPanel(
             viewModel: viewModel,
             playback: viewModel.timelinePlayback,
-            duration: videoDuration,
-            audioSegments: audioSegments,
-            imageSegmentStarts: timeline.clips.map(\.start)
+            frames: viewModel.timelinePreviewFrames
         )
     }
 
@@ -1151,26 +1141,5 @@ extension ContentView {
         }
 
         return true
-    }
-
-    func audioTimelineSegments(
-        videoDuration: Double,
-        audioDuration: Double?,
-        loopEnabled: Bool
-    ) -> [(start: Double, end: Double)] {
-        guard videoDuration > 0, let audioDuration, audioDuration > 0 else { return [] }
-        if !loopEnabled {
-            return [(0, min(videoDuration, audioDuration))]
-        }
-
-        var segments: [(start: Double, end: Double)] = []
-        var cursor: Double = 0
-        while cursor < videoDuration {
-            let end = min(videoDuration, cursor + audioDuration)
-            segments.append((cursor, end))
-            if end <= cursor { break }
-            cursor = end
-        }
-        return segments
     }
 }

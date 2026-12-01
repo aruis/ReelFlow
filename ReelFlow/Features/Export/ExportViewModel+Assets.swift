@@ -262,10 +262,15 @@ extension ExportViewModel {
         return false
     }
 
-    var previewMaxSecond: Double {
-        guard !imageURLs.isEmpty else { return 0 }
-        let settings = config.renderSettings
+    var timelinePreviewFrames: TimelineFrames? {
+        guard !imageURLs.isEmpty else { return nil }
+        if let frames = timelinePlayback.renderer?.frames { return frames }
+        let settings = currentRenderSettings
         let timeline = TimelineEngine(itemCount: imageURLs.count, settings: settings)
-        return TimelineFrames(timeline: timeline, fps: settings.fps).duration
+        return TimelineFrames(timeline: timeline, fps: settings.fps)
+    }
+
+    var previewMaxSecond: Double {
+        timelinePreviewFrames?.duration ?? 0
     }
 }

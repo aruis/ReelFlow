@@ -11,6 +11,29 @@ extension ExportViewModel {
             pauseTimelinePlayback()
             return
         }
+        startTimelinePlayback(at: previewSecond, requestedAt: requestedAt)
+    }
+
+    func previewTimelineTransition(entering index: Int, requestedAt: TimeInterval = CACurrentMediaTime()) {
+        guard canPlayTimeline, let range = timelinePreviewFrames?.transitionPreview(entering: index) else { return }
+        pauseTimelinePlayback()
+        startTimelinePlayback(at: 0, frameRange: range, requestedAt: requestedAt)
+    }
+
+    func seekTimelineFrame(_ frame: Int) {
+        guard canPlayTimeline, let frames = timelinePreviewFrames else { return }
+        let target = min(max(frame, 0), frames.count - 1)
+        seekTimeline(to: frames.second(for: target), interactive: true)
+    }
+
+    func stepTimeline(by offset: Int) {
+        guard let frames = timelinePreviewFrames else { return }
+        seekTimelineFrame(frames.index(at: timelinePlayback.cursor ?? previewSecond) + offset)
+    }
+
+    private func startTimelinePlayback(
+        at second: TimeInterval, frameRange: ClosedRange<Int>? = nil, requestedAt: TimeInterval
+    ) {
         guard canPlayTimeline else { return }
         cancelTimelineStill()
         stopAudioPreview()
@@ -18,7 +41,7 @@ extension ExportViewModel {
         previewErrorMessage = nil
         let renderer = timelinePlayback.prepare(urls: imageURLs, settings: currentRenderSettings)
         timelinePlayback.play(
-            at: previewSecond, requestedAt: requestedAt, renderer: renderer,
+            at: second, frameRange: frameRange, requestedAt: requestedAt, renderer: renderer,
             onAudioFailure: { [weak self] error in
                 self?.audioStatusMessage = String(localized: "音频预览失败：\(error.localizedDescription)")
             }
@@ -45,12 +68,22 @@ extension ExportViewModel {
         timelinePlayback.pause()
     }
 
-    func seekTimeline(to second: TimeInterval, syncAudio: Bool = true) {
+    func seekTimeline(to second: TimeInterval, syncAudio: Bool = true, interactive: Bool = false) {
         pauseTimelinePlayback()
-        cancelTimelineStill()
+        if interactive {
+            // Keep an in-flight render and coalesce rapid requests to the latest frame.
+            timelineStillDebounceTask?.cancel()
+            timelineStillDebounceTask = nil
+        } else {
+            cancelTimelineStill()
+        }
         previewSecond = min(max(second, 0), previewMaxSecond)
         if syncAudio { syncAudioPreviewPosition() }
-        schedulePreviewRegeneration()
+        if interactive {
+            generatePreview()
+        } else {
+            schedulePreviewRegeneration()
+        }
     }
 
     func invalidateTimelinePlayback() {

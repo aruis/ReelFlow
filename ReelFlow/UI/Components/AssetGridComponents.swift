@@ -4,15 +4,27 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum AssetThumbnailPipeline {
-    private static let cache: NSCache<NSURL, NSImage> = {
-        let cache = NSCache<NSURL, NSImage>()
+    private final class Entry {
+        let image: NSImage
+        let requestedPixelSize: Int
+
+        init(image: NSImage, requestedPixelSize: Int) {
+            self.image = image
+            self.requestedPixelSize = requestedPixelSize
+        }
+    }
+
+    private static let cache: NSCache<NSURL, Entry> = {
+        let cache = NSCache<NSURL, Entry>()
         cache.countLimit = 300
         return cache
     }()
 
     @MainActor
-    static func cachedImage(for url: URL) -> NSImage? {
-        cache.object(forKey: url as NSURL)
+    static func cachedImage(for url: URL, minimumPixelSize: Int = 0) -> NSImage? {
+        guard let entry = cache.object(forKey: url as NSURL),
+              entry.requestedPixelSize >= minimumPixelSize else { return nil }
+        return entry.image
     }
 
     nonisolated static func renderThumbnail(for url: URL, maxPixelSize: Int) -> NSImage? {
@@ -35,27 +47,47 @@ enum AssetThumbnailPipeline {
     }
 
     @MainActor
-    static func cacheImage(_ image: NSImage, for url: URL) {
-        cache.setObject(image, forKey: url as NSURL)
+    static func cacheImage(_ image: NSImage, for url: URL, requestedPixelSize: Int) {
+        guard cachedImage(for: url, minimumPixelSize: requestedPixelSize) == nil else { return }
+        cache.setObject(Entry(image: image, requestedPixelSize: requestedPixelSize), forKey: url as NSURL)
+    }
+}
+
+private actor AssetThumbnailWorker {
+    static let shared = AssetThumbnailWorker()
+
+    func render(_ url: URL, maxPixelSize: Int) -> NSImage? {
+        guard !Task.isCancelled else { return nil }
+        return AssetThumbnailPipeline.renderThumbnail(for: url, maxPixelSize: maxPixelSize)
     }
 }
 
 struct AssetThumbnailView: View {
     let url: URL
     let height: CGFloat
+    var fitsImage = false
+    var isMissing = false
+    var showsPlaceholder = false
 
     @State private var image: NSImage?
 
     var body: some View {
         GeometryReader { proxy in
             Group {
-                if let image {
+                if !isMissing, let image {
                     Image(nsImage: image)
                         .resizable()
-                        .scaledToFill()
+                        .aspectRatio(contentMode: fitsImage ? .fit : .fill)
                 } else {
                     RoundedRectangle(cornerRadius: 6)
                         .fill(Color.secondary.opacity(0.1))
+                        .overlay {
+                            if showsPlaceholder {
+                                Image(systemName: isMissing ? "photo.badge.exclamationmark" : "photo")
+                                    .foregroundStyle(.secondary)
+                                    .font(.caption)
+                            }
+                        }
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -63,18 +95,20 @@ struct AssetThumbnailView: View {
         }
         .frame(height: height)
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .task(id: url) {
-            if let cached = AssetThumbnailPipeline.cachedImage(for: url) {
-                image = cached
+        .task(id: isMissing ? nil : url, priority: .utility) {
+            guard !isMissing else {
+                image = nil
                 return
             }
             let target = Int(height * 2.5)
-            let loaded = await Task.detached(priority: .utility) {
-                AssetThumbnailPipeline.renderThumbnail(for: url, maxPixelSize: target)
-            }.value
+            if let cached = AssetThumbnailPipeline.cachedImage(for: url, minimumPixelSize: target) {
+                image = cached
+                return
+            }
+            let loaded = await AssetThumbnailWorker.shared.render(url, maxPixelSize: target)
             guard !Task.isCancelled else { return }
             if let loaded {
-                AssetThumbnailPipeline.cacheImage(loaded, for: url)
+                AssetThumbnailPipeline.cacheImage(loaded, for: url, requestedPixelSize: target)
             }
             image = loaded
         }
