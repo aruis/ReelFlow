@@ -74,7 +74,11 @@ final class TimelinePlayback: ObservableObject {
         audioPlayer = nil
         isPlaying = false
         cursor = nil
-        if let displayedFrame { surface?.hold(displayedFrame) }
+        if let displayedFrame {
+            surface?.hold(displayedFrame)
+        } else {
+            surface?.displayRestingImage()
+        }
         displayedFrame = nil
     }
 
@@ -153,7 +157,7 @@ final class TimelinePlayback: ObservableObject {
             player = nil
         }
         try Task.checkCancellation()
-        guard let firstPresentation = try await present(initial, frame: firstFrame, requestedAt: requestedAt, retry: true) else {
+        guard let firstPresentation = try await present(initial, frame: firstFrame, requestedAt: requestedAt) else {
             throw RenderEngineError.previewFailed(String(localized: "无法显示时间轴预览"))
         }
         displayedFrame = initial
@@ -176,70 +180,71 @@ final class TimelinePlayback: ObservableObject {
             )
         }
 
+        let delivery = PlaybackDelivery(lastPresented: firstFrame)
+        defer { delivery.active = false }
         var lastRequested = firstFrame
-        var lastPresented = firstFrame
-        var resolution = highResolution
-        var lateFrames = 0
-        var nextFrame: (index: Int, task: Task<CGImage, Error>)?
-        defer { nextFrame?.task.cancel() }
+        let framePeriod = 1 / Double(frames.fps)
         while lastRequested < frames.count - 1 {
             try Task.checkCancellation()
+            guard surface?.isAvailableForPlayback == true else { throw SurfaceHidden() }
             let currentSecond = startSecond + CACurrentMediaTime() - startHost
             let index = max(lastRequested + 1, frames.index(at: currentSecond))
-            let targetHost = startHost + frames.second(for: index) - startSecond
-            let image: CGImage
-            if let nextFrame, nextFrame.index == index {
-                image = try await nextFrame.task.value
-            } else {
-                nextFrame?.task.cancel()
-                image = try await renderer.frame(index, maxDimension: resolution)
-            }
-            nextFrame = nil
-            if index + 1 < frames.count {
-                // Prepare one frame while Core Animation presents this one.
-                // An outdated request can be discarded when the clock skips ahead.
-                nextFrame = (index + 1, Task(priority: .userInitiated) { [resolution] in
-                    try await renderer.frame(index + 1, maxDimension: resolution)
-                })
-            }
-            // Submit just ahead of the target so the GPU can finish before the next refresh.
-            let delay = targetHost - CACurrentMediaTime() - 0.033
+            let mediaTime = frames.second(for: index)
+            let targetHost = startHost + mediaTime - startSecond
+            let resolution = delivery.lateFrames >= 3 ? lowResolution : highResolution
+            let image = try await renderer.frame(index, maxDimension: resolution)
+            // Leave work queued ahead of the display refresh. A slow drawable
+            // callback must not prevent preparation of the next media sample.
+            let delay = targetHost - CACurrentMediaTime() - min(framePeriod, 0.025)
             if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
-            let presentation = try await present(
-                image, frame: index, requestedAt: requestedAt, targetHost: targetHost,
-                retry: lastPresented == start || index == frames.count - 1
-            )
-            if presentation == nil, lastPresented == start {
-                throw RenderEngineError.previewFailed(String(localized: "无法显示时间轴预览"))
-            }
-            lastRequested = index
-            let host = presentation?.time ?? CACurrentMediaTime()
-            if presentation == nil || host - targetHost > 1.5 / Double(frames.fps) {
-                lateFrames += 1
-                if lateFrames == 3 {
-                    resolution = lowResolution
-                    nextFrame?.task.cancel()
-                    nextFrame = nil
+            try Task.checkCancellation()
+            let record: @MainActor (TimeInterval?) -> Void = { [weak self] presentedAt in
+                guard let self, delivery.active, index > delivery.lastPresented else { return }
+                if (presentedAt ?? CACurrentMediaTime()) - targetHost > 1.5 * framePeriod {
+                    delivery.lateFrames += 1
+                } else {
+                    delivery.lateFrames = 0
                 }
-            } else {
-                lateFrames = 0
-            }
-
-            if let presentation {
                 displayedFrame = image
-                cursor = frames.second(for: index)
+                cursor = mediaTime
                 TimelinePreviewDiagnostics.didPresent(
-                    frame: index, mediaTime: frames.second(for: index),
-                    presentedAt: presentation.time, targetHost: targetHost,
-                    requestedAt: requestedAt, startFrame: start, firstAdvance: lastPresented == start,
+                    frame: index, mediaTime: mediaTime, presentedAt: presentedAt, targetHost: targetHost,
+                    requestedAt: requestedAt, startFrame: start, firstAdvance: delivery.lastPresented == start,
                     audioPlayer: player
                 )
-                lastPresented = index
-            } else if index == frames.count - 1 {
-                // The final frame remains available when an occluded window
-                // becomes visible again.
-                displayedFrame = image
+                delivery.lastPresented = index
             }
+            if delivery.lastPresented == start || index == frames.count - 1 {
+                let presentation = try await present(image, frame: index, requestedAt: requestedAt, targetHost: targetHost)
+                if let presentation {
+                    record(presentation.time)
+                } else if delivery.lastPresented == start {
+                    throw RenderEngineError.previewFailed(String(localized: "无法显示时间轴预览"))
+                } else {
+                    displayedFrame = image
+                }
+            } else {
+                let captureURL = TimelinePreviewDiagnostics.captureURL(for: index, requestedAt: requestedAt)
+                let deadline = targetHost + min(framePeriod, 0.012)
+                repeat {
+                    try Task.checkCancellation()
+                    guard let surface, surface.isAvailableForPlayback else { throw SurfaceHidden() }
+                    if surface.present(image, targetHost: targetHost, captureURL: captureURL, didPresent: { [weak surface] time in
+                        guard delivery.active, index > delivery.lastPresented else { return }
+                        if time != nil || surface?.reportsPresentation == false {
+                            record(time)
+                        } else {
+                            delivery.lateFrames += 1
+                        }
+                    }) { break }
+                    if CACurrentMediaTime() >= deadline {
+                        delivery.lateFrames += 1
+                        break
+                    }
+                    try await Task.sleep(for: .milliseconds(2))
+                } while true
+            }
+            lastRequested = index
             await prefetch(around: index, in: renderer)
         }
         let remaining = startHost + frames.duration - startSecond - CACurrentMediaTime()
@@ -255,10 +260,10 @@ final class TimelinePlayback: ObservableObject {
     }
 
     private func present(
-        _ image: CGImage, frame: Int, requestedAt: TimeInterval, targetHost: TimeInterval? = nil, retry: Bool
+        _ image: CGImage, frame: Int, requestedAt: TimeInterval, targetHost: TimeInterval? = nil
     ) async throws -> Presentation? {
         var presentation = Presentation()
-        let deadline = CACurrentMediaTime() + (retry ? 0.5 : 0.09)
+        let deadline = CACurrentMediaTime() + 0.5
         let captureURL = TimelinePreviewDiagnostics.captureURL(for: frame, requestedAt: requestedAt)
         var submitted = false
         var submittedAt = TimeInterval.zero
@@ -283,7 +288,6 @@ final class TimelinePlayback: ObservableObject {
                     try Task.checkCancellation()
                     return presentation
                 }
-                guard retry else { return nil }
                 // The compositor can discard a drawable during a layer update.
                 // Try the frame again instead of advancing past an unseen frame.
                 presentation = Presentation()
@@ -292,11 +296,20 @@ final class TimelinePlayback: ObservableObject {
             try await Task.sleep(for: .milliseconds(2))
         }
         surface?.abandonPresentation()
-        guard retry else { return nil }
         #if DEBUG
         TimelinePreviewDiagnostics.reportPresentationTimeout(frame: frame, details: surface?.presentationState ?? "no surface")
         #endif
         return nil
+    }
+
+    private final class PlaybackDelivery {
+        var active = true
+        var lastPresented: Int
+        var lateFrames = 0
+
+        init(lastPresented: Int) {
+            self.lastPresented = lastPresented
+        }
     }
 
     private struct SurfaceHidden: Error {}

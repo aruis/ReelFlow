@@ -43,12 +43,15 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
     private var restingLayer: CALayer? { restingView.layer }
     private var hasPresentedMetalFrame = false
     private var pending: FrameSubmission?
+    private var presentationGeneration = 0
     private var nextSubmission = 0
+    private var lastPresentedSubmission = 0
     private var displayUpdates = 0
     private var lastResult = "none"
 
     private struct FrameSubmission {
         let id: Int
+        let generation: Int
         let image: CGImage
         let targetHost: TimeInterval?
         let captureURL: URL?
@@ -139,7 +142,7 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
         displayRestingImage()
     }
 
-    private func displayRestingImage() {
+    func displayRestingImage() {
         guard playback?.isPlaying != true else { return }
         abandonPresentation()
         CATransaction.begin()
@@ -158,9 +161,13 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
     #endif
 
     func abandonPresentation() {
-        nextSubmission += 1
+        presentationGeneration += 1
         pending = nil
-        metalView?.isPaused = true
+        // A missed drawable should not restart the display timer while the
+        // next media sample is already being prepared.
+        if playback?.isPlaying != true || !isAvailableForPlayback {
+            metalView?.isPaused = true
+        }
     }
 
     @discardableResult
@@ -180,14 +187,16 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
         }
         nextSubmission += 1
         pending = FrameSubmission(
-            id: nextSubmission, image: image, targetHost: targetHost, captureURL: captureURL,
+            id: nextSubmission, generation: presentationGeneration, image: image,
+            targetHost: targetHost, captureURL: captureURL,
             revision: revision, completion: didPresent
         )
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        restingView.isHidden = true
-        CATransaction.commit()
-        metalView.isPaused = false
+        if !restingView.isHidden {
+            restingView.isHidden = true
+        }
+        if metalView.isPaused {
+            metalView.isPaused = false
+        }
         return true
     }
 
@@ -205,9 +214,10 @@ final class TimelinePreviewView: NSView, MTKViewDelegate {
         lastResult = "submitted"
         presenter.submit(submission.image, to: drawable, captureURL: submission.captureURL) { [weak self] time, result in
             Task { @MainActor [weak self] in
-                guard let self, nextSubmission == submission.id else { return }
+                guard let self, presentationGeneration == submission.generation else { return }
                 lastResult = result
-                if submission.revision == revision, time != nil {
+                if submission.revision == revision, time != nil, submission.id > lastPresentedSubmission {
+                    lastPresentedSubmission = submission.id
                     hasPresentedMetalFrame = true
                     restingImage = submission.image
                 }

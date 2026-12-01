@@ -114,16 +114,18 @@ def check_playback(log, output, audio_configured):
         errors.append("Entire intervals without a presented frame: " + ", ".join(missed))
     if no_pixels:
         errors.append("Intervals without a captured drawable: " + ", ".join(no_pixels))
-    if longest > 200 or len(records) < (count - 1) * 0.9:
-        errors.append("Visible playback fell below 90% of output cadence or exceeded a 200 ms frame interval")
-    if errors:
-        raise ValueError(". ".join(errors))
+    if longest > 200:
+        errors.append("Visible playback exceeded a 200 ms frame interval")
+    if len(records) < (count - 1) * 0.9:
+        errors.append("Visible playback fell below 90% of output cadence")
     script = Path(__file__).with_name("compare-timeline-preview.swift")
     subprocess.run(
         ["swift", str(script), str(output / "reference.mp4"), layout["fps"], str(count),
          layout["width"], layout["height"], *(str(path) for path in captures)],
         check=True,
     )
+    if errors:
+        raise ValueError(". ".join(errors))
 
 
 def main():
