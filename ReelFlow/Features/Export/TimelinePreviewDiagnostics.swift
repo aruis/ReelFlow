@@ -114,6 +114,10 @@ enum TimelinePreviewDiagnostics {
         if traceFrames { write("timeline-preview delivery-issue \(details)") }
     }
 
+    static func reportPresentationFallback(frame: Int, reason: String) {
+        if trace { write("timeline-preview presentation-fallback media-frame=\(frame) reason=\(reason)") }
+    }
+
     static func reportPresentationTimeout(frame: Int, details: String) {
         if trace { write("timeline-preview timeout-frame=\(frame) \(details)") }
     }

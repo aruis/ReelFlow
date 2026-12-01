@@ -151,6 +151,20 @@ final class TimelinePreviewView: NSView, MTKViewDelegate, TimelinePlaybackSurfac
     func displayRestingImage() {
         guard playback?.isPlaying != true else { return }
         abandonPresentation()
+        updateRestingLayer()
+    }
+
+    func presentInRestingLayer(_ image: CGImage) {
+        if metalView?.isPaused == false {
+            abandonPresentation()
+            metalView?.isPaused = true
+        }
+        guard restingView.isHidden || restingImage !== image else { return }
+        restingImage = image
+        updateRestingLayer()
+    }
+
+    private func updateRestingLayer() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         restingLayer?.contents = restingImage

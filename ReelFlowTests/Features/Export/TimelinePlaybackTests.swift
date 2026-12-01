@@ -1,12 +1,21 @@
 import AppKit
 import Foundation
 import ImageIO
+import QuartzCore
 import UniformTypeIdentifiers
 import Testing
 @testable import ReelFlow
 
 @MainActor
 struct TimelinePlaybackTests {
+    @Test
+    func terminalReceiptBudgetFollowsPlaybackEnd() {
+        #expect(TimelinePlayback.Presentation.deadline(startedAt: 10, playbackEndsAt: nil) == 10.75)
+        #expect(TimelinePlayback.Presentation.deadline(startedAt: 10, playbackEndsAt: 10.04) == 10.09)
+        #expect(TimelinePlayback.Presentation.deadline(startedAt: 11, playbackEndsAt: 10.04) == 10.09)
+        #expect(TimelinePlayback.Presentation.deadline(startedAt: 10, playbackEndsAt: 12) == 10.75)
+    }
+
     @Test
     func presentationAcceptsDelayedReceiptAfterLaterAttemptsWereDiscarded() {
         let confirmation = TimelinePlayback.Presentation(requiresTimestamp: true)
@@ -71,8 +80,12 @@ struct TimelinePlaybackTests {
         #expect(viewModel.timelinePlayback.renderer == nil)
     }
 
-    @Test
-    func boundedPlaybackHoldsTheIncomingFrameAndNormalPlaybackResumesFromIt() async throws {
+    enum MissingReceipt: Equatable, Sendable { case none, initial, terminal }
+
+    @Test(arguments: [MissingReceipt.none, .initial, .terminal])
+    func boundedPlaybackHoldsTheIncomingFrameAndNormalPlaybackResumesFromIt(
+        missingReceipt: MissingReceipt
+    ) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -102,6 +115,11 @@ struct TimelinePlaybackTests {
         viewModel.timelinePlayback.surface = surface
         let frames = try #require(viewModel.timelinePreviewFrames)
         let range = try #require(frames.transitionPreview(entering: 1))
+        switch missingReceipt {
+        case .none: break
+        case .initial: surface.unconfirmedFrame = range.lowerBound
+        case .terminal: surface.unconfirmedFrame = range.upperBound
+        }
 
         viewModel.previewTimelineTransition(entering: 1)
         #expect(viewModel.timelinePlayback.isPlaying)
@@ -113,43 +131,68 @@ struct TimelinePlaybackTests {
         #expect(!viewModel.timelinePlayback.isPlaying)
         #expect(viewModel.previewErrorMessage == nil)
         #expect(viewModel.previewSecond == frames.second(for: range.upperBound))
-        #expect(surface.presentedFrames.first == range.lowerBound)
-        #expect(surface.presentedFrames.last == range.upperBound)
-        #expect(surface.presentedFrames.allSatisfy(range.contains))
-        #expect(surface.heldImage != nil)
+        #expect(surface.requestedFrames.first == range.lowerBound)
+        #expect(surface.requestedFrames.allSatisfy(range.contains))
+        switch missingReceipt {
+        case .initial:
+            #expect(surface.requestedFrames.last == range.lowerBound)
+            #expect(surface.appKitImages.count > 1)
+            let terminalImage = try #require(surface.appKitImages.last)
+            #expect(surface.heldImage === terminalImage)
+        case .none, .terminal:
+            #expect(surface.requestedFrames.last == range.upperBound)
+            #expect(surface.appKitImages.isEmpty)
+            let terminalImage = try #require(surface.lastRequestedImage)
+            #expect(surface.heldImage === terminalImage)
+        }
         #expect(frames.snapshot(for: range.upperBound).layers.first?.clipIndex == 1)
 
+        if missingReceipt == .initial { surface.unconfirmedFrame = range.upperBound + 1 }
         viewModel.toggleTimelinePlayback()
         #expect(viewModel.timelinePlayback.isPlaying)
         #expect(viewModel.timelinePlayback.cursor == frames.second(for: range.upperBound))
         #expect(viewModel.timelinePlayback.renderer === renderer)
+        if missingReceipt == .initial {
+            let previousAppKitCount = surface.appKitImages.count
+            for _ in 0..<150 where surface.appKitImages.count == previousAppKitCount {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(surface.appKitImages.count > previousAppKitCount)
+            #expect(viewModel.previewErrorMessage == nil)
+        }
         viewModel.pauseTimelinePlayback()
 
+        let pausedFrame = frames.index(at: viewModel.previewSecond)
         viewModel.stepTimeline(by: -1)
-        #expect(viewModel.previewSecond == frames.second(for: range.upperBound - 1))
+        #expect(viewModel.previewSecond == frames.second(for: pausedFrame - 1))
         viewModel.stepTimeline(by: 1)
-        #expect(viewModel.previewSecond == frames.second(for: range.upperBound))
+        #expect(viewModel.previewSecond == frames.second(for: pausedFrame))
         viewModel.invalidateTimelinePlayback()
     }
 
     private final class PlaybackSink: TimelinePlaybackSurface {
         let isAvailableForPlayback = true
         let displayMaxDimension: CGFloat = 640
-        let reportsPresentation = false
+        let reportsPresentation = true
         let presentationState = "headless"
-        var presentedFrames: [Int] = []
+        var requestedFrames: [Int] = []
+        var appKitImages: [CGImage] = []
         var heldImage: CGImage?
+        var lastRequestedImage: CGImage?
+        var unconfirmedFrame: Int?
 
         func displayRestingImage() {}
         func discardQueuedPresentation() {}
         func hold(_ image: CGImage?) { heldImage = image }
+        func presentInRestingLayer(_ image: CGImage) { appKitImages.append(image) }
 
         func present(
             _ image: CGImage, frame: Int, targetHost: TimeInterval?, captureURL: URL?,
             didPresent: @escaping @MainActor (TimeInterval?) -> Void
         ) -> Bool {
-            presentedFrames.append(frame)
-            didPresent(nil)
+            requestedFrames.append(frame)
+            lastRequestedImage = image
+            didPresent(frame == unconfirmedFrame ? nil : targetHost ?? CACurrentMediaTime())
             return true
         }
     }

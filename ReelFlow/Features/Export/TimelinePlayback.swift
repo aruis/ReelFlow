@@ -15,6 +15,7 @@ protocol TimelinePlaybackSurface: AnyObject {
     func discardQueuedPresentation()
     func displayRestingImage()
     func hold(_ image: CGImage?)
+    func presentInRestingLayer(_ image: CGImage)
     func present(
         _ image: CGImage, frame: Int, targetHost: TimeInterval?, captureURL: URL?,
         didPresent: @escaping @MainActor (TimeInterval?) -> Void
@@ -185,11 +186,15 @@ final class TimelinePlayback: ObservableObject {
             player = nil
         }
         try Task.checkCancellation()
-        guard let firstPresentation = try await present(initial, frame: firstFrame, requestedAt: requestedAt) else {
-            throw RenderEngineError.previewFailed(String(localized: "无法显示时间轴预览"))
+        let firstPresentation = try await present(initial, frame: firstFrame, requestedAt: requestedAt)
+        if firstPresentation == nil {
+            try showInRestingLayer(initial)
+            #if DEBUG
+            TimelinePreviewDiagnostics.reportPresentationFallback(frame: firstFrame, reason: "initial-receipt-timeout")
+            #endif
         }
         displayedFrame = initial
-        let firstHost = firstPresentation.time ?? CACurrentMediaTime()
+        let firstHost = firstPresentation?.time ?? CACurrentMediaTime()
         let firstSecond = frames.second(for: firstFrame)
         let startHost = player == nil ? firstHost - (firstSecond - startSecond) : CACurrentMediaTime() + 0.01
         if let player {
@@ -202,13 +207,15 @@ final class TimelinePlayback: ObservableObject {
         if firstFrame > start {
             updateCursor(firstSecond, presentedAt: firstHost)
             TimelinePreviewDiagnostics.didPresent(
-                frame: firstFrame, mediaTime: firstSecond, presentedAt: firstPresentation.time,
+                frame: firstFrame, mediaTime: firstSecond, presentedAt: firstPresentation?.time,
                 targetHost: firstHost, requestedAt: requestedAt, startFrame: start,
                 firstAdvance: true, audioPlayer: player
             )
         }
 
-        let delivery = PlaybackDelivery(lastPresented: firstFrame)
+        let endHost = startHost + end - startSecond
+        let delivery = PlaybackDelivery(lastPresented: firstFrame, lastUpdateHost: firstHost)
+        delivery.usesRestingLayer = firstPresentation == nil
         defer { delivery.active = false }
         var lastRequested = firstFrame
         let framePeriod = 1 / Double(frames.fps)
@@ -238,13 +245,15 @@ final class TimelinePlayback: ObservableObject {
             try Task.checkCancellation()
             let record: @MainActor (TimeInterval?) -> Void = { [weak self] presentedAt in
                 guard let self, delivery.active, index > delivery.lastPresented else { return }
-                if (presentedAt ?? CACurrentMediaTime()) - targetHost > 1.5 * framePeriod {
+                let updatedAt = presentedAt ?? CACurrentMediaTime()
+                if updatedAt - targetHost > 1.5 * framePeriod {
                     delivery.lateFrames += 1
                 } else {
                     delivery.lateFrames = 0
                 }
                 displayedFrame = image
-                updateCursor(mediaTime, presentedAt: presentedAt ?? CACurrentMediaTime())
+                delivery.lastUpdateHost = updatedAt
+                updateCursor(mediaTime, presentedAt: updatedAt)
                 TimelinePreviewDiagnostics.didPresent(
                     frame: index, mediaTime: mediaTime, presentedAt: presentedAt, targetHost: targetHost,
                     requestedAt: requestedAt, startFrame: start, firstAdvance: delivery.lastPresented == start,
@@ -252,14 +261,42 @@ final class TimelinePlayback: ObservableObject {
                 )
                 delivery.lastPresented = index
             }
-            if delivery.lastPresented == start || index == last {
-                let presentation = try await present(image, frame: index, requestedAt: requestedAt, targetHost: targetHost)
+            // A held photo may be pixel-identical for seconds. Only change
+            // presentation paths once there is different content to show.
+            let drawableStalled = delivery.lastPresented > start &&
+                CACurrentMediaTime() - delivery.lastUpdateHost >= 0.5 && displayedFrame !== image
+            if delivery.usesRestingLayer || (drawableStalled && index != last) {
+                let switched = !delivery.usesRestingLayer
+                delivery.usesRestingLayer = true
+                try await presentInRestingLayer(image, at: targetHost)
+                if switched {
+                    #if DEBUG
+                    TimelinePreviewDiagnostics.reportPresentationFallback(frame: index, reason: "drawable-stalled")
+                    #endif
+                }
+                record(nil)
+            } else if delivery.lastPresented == start || index == last {
+                let terminalEnd = index == last && delivery.lastPresented > start ? endHost : nil
+                let presentation = try await present(
+                    image, frame: index, requestedAt: requestedAt, targetHost: targetHost, playbackEndsAt: terminalEnd
+                )
                 if let presentation {
                     record(presentation.time)
                 } else if delivery.lastPresented == start {
-                    throw RenderEngineError.previewFailed(String(localized: "无法显示时间轴预览"))
+                    delivery.usesRestingLayer = true
+                    try await presentInRestingLayer(image, at: targetHost)
+                    #if DEBUG
+                    TimelinePreviewDiagnostics.reportPresentationFallback(frame: index, reason: "first-advance-receipt-timeout")
+                    #endif
+                    record(nil)
                 } else {
+                    // Preserve the endpoint in the resting layer even if its drawable
+                    // was not confirmed. Older in-flight frames must not replace it.
+                    delivery.active = false
                     displayedFrame = image
+                    #if DEBUG
+                    TimelinePreviewDiagnostics.reportDeliveryIssue("sample=\(index) resting-frame-without-confirmation")
+                    #endif
                 }
             } else {
                 let captureURL = TimelinePreviewDiagnostics.captureURL(for: index, requestedAt: requestedAt)
@@ -270,7 +307,7 @@ final class TimelinePlayback: ObservableObject {
                     if surface.present(
                         image, frame: index, targetHost: targetHost, captureURL: captureURL,
                         didPresent: { [weak surface] time in
-                            guard delivery.active, index > delivery.lastPresented else { return }
+                            guard delivery.active, !delivery.usesRestingLayer, index > delivery.lastPresented else { return }
                             if time != nil || surface?.reportsPresentation == false {
                                 record(time)
                             } else {
@@ -288,11 +325,24 @@ final class TimelinePlayback: ObservableObject {
                     try await Task.sleep(for: .milliseconds(2))
                 } while true
             }
+            if index == last { break }
             lastRequested = index
             await prefetch(around: index, in: renderer)
         }
-        let remaining = startHost + end - startSecond - CACurrentMediaTime()
+        let remaining = endHost - CACurrentMediaTime()
         if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
+    }
+
+    private func presentInRestingLayer(_ image: CGImage, at targetHost: TimeInterval) async throws {
+        let remaining = targetHost - CACurrentMediaTime()
+        if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
+        try Task.checkCancellation()
+        try showInRestingLayer(image)
+    }
+
+    private func showInRestingLayer(_ image: CGImage) throws {
+        guard let surface, surface.isAvailableForPlayback else { throw SurfaceHidden() }
+        surface.presentInRestingLayer(image)
     }
 
     private func updateCursor(_ second: TimeInterval, presentedAt: TimeInterval) {
@@ -314,15 +364,16 @@ final class TimelinePlayback: ObservableObject {
     }
 
     private func present(
-        _ image: CGImage, frame: Int, requestedAt: TimeInterval, targetHost: TimeInterval? = nil
+        _ image: CGImage, frame: Int, requestedAt: TimeInterval,
+        targetHost: TimeInterval? = nil, playbackEndsAt: TimeInterval? = nil
     ) async throws -> Presentation? {
         guard let view = surface, view.isAvailableForPlayback else { throw SurfaceHidden() }
         let confirmation = Presentation(requiresTimestamp: view.reportsPresentation)
-        let deadline = CACurrentMediaTime() + 0.75
+        let deadline = Presentation.deadline(startedAt: CACurrentMediaTime(), playbackEndsAt: playbackEndsAt)
         let captureURL = TimelinePreviewDiagnostics.captureURL(for: frame, requestedAt: requestedAt)
         var nextSubmission = CACurrentMediaTime()
         defer { view.discardQueuedPresentation() }
-        repeat {
+        while CACurrentMediaTime() < deadline {
             try Task.checkCancellation()
             guard surface === view, view.isAvailableForPlayback else { throw SurfaceHidden() }
             if confirmation.isConfirmed { return confirmation }
@@ -335,7 +386,8 @@ final class TimelinePlayback: ObservableObject {
                 nextSubmission = now + 1.0 / 30.0
             }
             try await Task.sleep(for: .milliseconds(2))
-        } while CACurrentMediaTime() < deadline
+        }
+        try Task.checkCancellation()
         if confirmation.isConfirmed { return confirmation }
 
         #if DEBUG
@@ -347,11 +399,14 @@ final class TimelinePlayback: ObservableObject {
     private final class PlaybackDelivery {
         var active = true
         var lastPresented: Int
+        var lastUpdateHost: TimeInterval
+        var usesRestingLayer = false
         var lateFrames = 0
         var reducedResolution = false
 
-        init(lastPresented: Int) {
+        init(lastPresented: Int, lastUpdateHost: TimeInterval) {
             self.lastPresented = lastPresented
+            self.lastUpdateHost = lastUpdateHost
         }
     }
 
@@ -364,6 +419,14 @@ final class TimelinePlayback: ObservableObject {
 
         init(requiresTimestamp: Bool) {
             self.requiresTimestamp = requiresTimestamp
+        }
+
+        static func deadline(startedAt: TimeInterval, playbackEndsAt: TimeInterval?) -> TimeInterval {
+            let retryDeadline = startedAt + 0.75
+            guard let playbackEndsAt else { return retryDeadline }
+            // Leave a few display refreshes for delivery at the end without
+            // extending the endpoint by the full startup retry window.
+            return min(retryDeadline, playbackEndsAt + 0.05)
         }
 
         func receive(_ timestamp: TimeInterval?) {
