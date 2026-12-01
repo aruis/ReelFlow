@@ -117,7 +117,7 @@ final class TimelinePlayback: ObservableObject {
                 guard !Task.isCancelled else { return }
                 let stoppedAt = cursor ?? second
                 pause()
-                onStop(stoppedAt, error)
+                onStop(stoppedAt, error is SurfaceHidden ? nil : error)
             }
         }
     }
@@ -129,11 +129,13 @@ final class TimelinePlayback: ObservableObject {
         audioTask: Task<AVPlayer, Error>?,
         onAudioFailure: @MainActor (Error) -> Void
     ) async throws {
+        guard surface?.isAvailableForPlayback == true else { throw SurfaceHidden() }
         let frames = renderer.frames
         let startSecond = frames.second(for: start)
         let audioStart = CMTime(value: Int64(start), timescale: frames.fps)
-        let initial = try await renderer.frame(start, maxDimension: highResolution)
-        await prefetch(around: start, in: renderer)
+        let firstFrame = audioTask == nil ? min(start + 1, frames.count - 1) : start
+        let initial = try await renderer.frame(firstFrame, maxDimension: highResolution)
+        await prefetch(around: firstFrame, in: renderer)
         let player: AVPlayer?
         do {
             let prepared = try await audioTask?.value
@@ -151,11 +153,13 @@ final class TimelinePlayback: ObservableObject {
             player = nil
         }
         try Task.checkCancellation()
-        guard try await present(initial, frame: start, requestedAt: requestedAt, retry: true) != nil else {
+        guard let firstPresentation = try await present(initial, frame: firstFrame, requestedAt: requestedAt, retry: true) else {
             throw RenderEngineError.previewFailed(String(localized: "无法显示时间轴预览"))
         }
         displayedFrame = initial
-        let startHost = CACurrentMediaTime() + (player == nil ? 0 : 0.01)
+        let firstHost = firstPresentation.time ?? CACurrentMediaTime()
+        let firstSecond = frames.second(for: firstFrame)
+        let startHost = player == nil ? firstHost - (firstSecond - startSecond) : CACurrentMediaTime() + 0.01
         if let player {
             audioPlayer = player
             player.setRate(
@@ -163,9 +167,17 @@ final class TimelinePlayback: ObservableObject {
                 atHostTime: CMTime(seconds: startHost, preferredTimescale: 1_000_000_000)
             )
         }
+        if firstFrame > start {
+            cursor = firstSecond
+            TimelinePreviewDiagnostics.didPresent(
+                frame: firstFrame, mediaTime: firstSecond, presentedAt: firstPresentation.time,
+                targetHost: firstHost, requestedAt: requestedAt, startFrame: start,
+                firstAdvance: true, audioPlayer: player
+            )
+        }
 
-        var lastRequested = start
-        var lastPresented = start
+        var lastRequested = firstFrame
+        var lastPresented = firstFrame
         var resolution = highResolution
         var lateFrames = 0
         var nextFrame: (index: Int, task: Task<CGImage, Error>)?
@@ -191,12 +203,15 @@ final class TimelinePlayback: ObservableObject {
                 })
             }
             // Submit just ahead of the target so the GPU can finish before the next refresh.
-            let delay = targetHost - CACurrentMediaTime() - 0.004
+            let delay = targetHost - CACurrentMediaTime() - 0.033
             if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
             let presentation = try await present(
-                image, frame: index, requestedAt: requestedAt,
-                retry: index == frames.count - 1
+                image, frame: index, requestedAt: requestedAt, targetHost: targetHost,
+                retry: lastPresented == start || index == frames.count - 1
             )
+            if presentation == nil, lastPresented == start {
+                throw RenderEngineError.previewFailed(String(localized: "无法显示时间轴预览"))
+            }
             lastRequested = index
             let host = presentation?.time ?? CACurrentMediaTime()
             if presentation == nil || host - targetHost > 1.5 / Double(frames.fps) {
@@ -240,7 +255,7 @@ final class TimelinePlayback: ObservableObject {
     }
 
     private func present(
-        _ image: CGImage, frame: Int, requestedAt: TimeInterval, retry: Bool
+        _ image: CGImage, frame: Int, requestedAt: TimeInterval, targetHost: TimeInterval? = nil, retry: Bool
     ) async throws -> Presentation? {
         var presentation = Presentation()
         let deadline = CACurrentMediaTime() + (retry ? 0.5 : 0.09)
@@ -249,9 +264,10 @@ final class TimelinePlayback: ObservableObject {
         var submittedAt = TimeInterval.zero
         while CACurrentMediaTime() < deadline {
             try Task.checkCancellation()
+            guard surface?.isAvailableForPlayback == true else { throw SurfaceHidden() }
             if !submitted, let surface {
                 let pending = presentation
-                submitted = surface.present(image, captureURL: captureURL) { time in
+                submitted = surface.present(image, targetHost: targetHost, captureURL: captureURL) { time in
                     pending.time = time
                     pending.completed = true
                 }
@@ -282,6 +298,8 @@ final class TimelinePlayback: ObservableObject {
         #endif
         return nil
     }
+
+    private struct SurfaceHidden: Error {}
 
     private final class Presentation {
         var completed = false

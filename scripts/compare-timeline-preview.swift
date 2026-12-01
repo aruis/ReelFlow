@@ -3,9 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-func pixels(_ image: CGImage) -> [UInt8] {
-    let width = 768
-    let height = 432
+func pixels(_ image: CGImage, width: Int, height: Int) -> [UInt8] {
     let stride = width * 4
     var bytes = [UInt8](repeating: 0, count: height * stride)
     bytes.withUnsafeMutableBytes { buffer in
@@ -47,9 +45,14 @@ func difference(_ preview: [UInt8], _ export: [UInt8]) -> (mean: Double, p95: Do
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-guard arguments.count >= 4, let fps = Int32(arguments[1]), let count = Int64(arguments[2]) else {
-    fatalError("Usage: compare-timeline-preview.swift REFERENCE.mp4 FPS FRAME_COUNT DRAWABLE.png ...")
+guard arguments.count >= 6, let fps = Int32(arguments[1]), let count = Int64(arguments[2]),
+      let sourceWidth = Double(arguments[3]), let sourceHeight = Double(arguments[4]),
+      sourceWidth > 0, sourceHeight > 0 else {
+    fatalError("Usage: compare-timeline-preview.swift REFERENCE.mp4 FPS FRAME_COUNT WIDTH HEIGHT DRAWABLE.png ...")
 }
+let scale = 768 / max(sourceWidth, sourceHeight)
+let width = max(1, Int((sourceWidth * scale).rounded()))
+let height = max(1, Int((sourceHeight * scale).rounded()))
 let asset = AVURLAsset(url: URL(fileURLWithPath: arguments[0]))
 let duration = try await asset.load(.duration)
 guard duration == CMTime(value: count, timescale: fps) else {
@@ -61,7 +64,7 @@ generator.requestedTimeToleranceAfter = .zero
 generator.appliesPreferredTrackTransform = true
 var passed = true
 
-for path in arguments.dropFirst(3) {
+for path in arguments.dropFirst(5) {
     let url = URL(fileURLWithPath: path)
     guard let frame = url.deletingPathExtension().lastPathComponent.split(separator: "-").last.flatMap({ Int64($0) }),
           let png = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -70,7 +73,7 @@ for path in arguments.dropFirst(3) {
     }
     let requested = CMTime(value: frame, timescale: fps)
     let (decoded, time) = try await generator.image(at: requested)
-    let diff = difference(pixels(preview), pixels(decoded))
+    let diff = difference(pixels(preview, width: width, height: height), pixels(decoded, width: width, height: height))
     print(String(format: "Frame %3lld at %6.3fs  mean=%.4f  P95=%.4f", frame, time.seconds, diff.mean, diff.p95))
     if time != requested || diff.mean > 0.05 || diff.p95 > 0.16 { passed = false }
 }

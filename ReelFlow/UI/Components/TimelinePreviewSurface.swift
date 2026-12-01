@@ -1,6 +1,7 @@
 import CoreImage
 import ImageIO
 import Metal
+import MetalKit
 import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -32,27 +33,50 @@ struct TimelinePreviewSurface: NSViewRepresentable {
 
 /// A drawable's presentedTime is in the host clock domain and is only
 /// reported after the display server presents that drawable.
-final class TimelinePreviewView: NSView {
+final class TimelinePreviewView: NSView, MTKViewDelegate {
     weak var playback: TimelinePlayback?
     var togglePlayback: ((TimeInterval) -> Bool)?
     private var keyMonitor: Any?
     private let metalPresenter = TimelineMetalPresenter()
-    private var metalLayer: CAMetalLayer? { metalPresenter?.layer }
-    private var activeSubmission: Int?
+    private var metalView: MTKView? { metalPresenter?.view }
+    private let restingView = NSView()
+    private var restingLayer: CALayer? { restingView.layer }
+    private var hasPresentedMetalFrame = false
+    private var pending: FrameSubmission?
     private var nextSubmission = 0
-    var reportsPresentation: Bool { metalLayer != nil }
+    private var displayUpdates = 0
+    private var lastResult = "none"
+
+    private struct FrameSubmission {
+        let id: Int
+        let image: CGImage
+        let targetHost: TimeInterval?
+        let captureURL: URL?
+        let revision: Int
+        let completion: @MainActor (TimeInterval?) -> Void
+    }
+
+    var isAvailableForPlayback: Bool {
+        guard let window, window.isVisible, window.isOnActiveSpace, !window.isMiniaturized,
+              window.occlusionState.contains(.visible), !isHiddenOrHasHiddenAncestor,
+              !visibleRect.isEmpty, !bounds.isEmpty else { return false }
+        return true
+    }
+    var reportsPresentation: Bool { metalView != nil }
     private var still: CGImage?
     private var restingImage: CGImage?
-    private var imageOnSurface: CGImage?
     private var revision = 0
 
     init() {
         super.init(frame: .zero)
-        wantsLayer = true
-        if let metalLayer {
-            layer?.addSublayer(metalLayer)
+        if let metalView {
+            metalView.delegate = self
+            addSubview(metalView)
         }
-        layer?.contentsGravity = .resizeAspect
+        restingView.wantsLayer = true
+        restingLayer?.contentsGravity = .resizeAspect
+        addSubview(restingView)
+
     }
 
     required init?(coder: NSCoder) { nil }
@@ -81,28 +105,25 @@ final class TimelinePreviewView: NSView {
     }
 
     @objc private func windowVisibilityChanged(_ notification: Notification) {
-        if window?.occlusionState.contains(.visible) == true { displayRestingImage() }
+        if isAvailableForPlayback {
+            displayRestingImage()
+        } else {
+            abandonPresentation()
+        }
     }
 
     func detachWindowObservers() {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
+        abandonPresentation()
+        metalView?.isPaused = true
     }
 
     override func layout() {
         super.layout()
-        let scale = window?.backingScaleFactor ?? 1
-        let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
-        guard size.width > 0, size.height > 0 else { return }
-        if let metalLayer, metalLayer.frame != bounds || metalLayer.drawableSize != size {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            metalLayer.frame = bounds
-            metalLayer.drawableSize = size
-            CATransaction.commit()
-            imageOnSurface = nil
-        }
+        metalView?.frame = bounds
+        restingView.frame = bounds
         displayRestingImage()
     }
 
@@ -120,102 +141,107 @@ final class TimelinePreviewView: NSView {
 
     private func displayRestingImage() {
         guard playback?.isPlaying != true else { return }
-        guard let restingImage else {
-            setImageLayerHidden(true)
-            imageOnSurface = nil
-            return
-        }
-        guard imageOnSurface !== restingImage else { return }
-        _ = present(restingImage) { _ in }
-    }
-
-    private func setImageLayerHidden(_ hidden: Bool) {
-        guard let imageLayer = metalLayer ?? layer, imageLayer.isHidden != hidden else { return }
+        abandonPresentation()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        imageLayer.isHidden = hidden
+        restingLayer?.contents = restingImage
+        restingLayer?.backgroundColor = restingImage == nil && still == nil && hasPresentedMetalFrame
+            ? NSColor.windowBackgroundColor.cgColor : nil
+        restingView.isHidden = false
         CATransaction.commit()
     }
 
     #if DEBUG
     var presentationState: String {
-        "ordered=\(window?.isVisible == true) visible=\(window?.occlusionState.contains(.visible) == true) key=\(window?.isKeyWindow == true) size=\(bounds.size) metal=\(metalLayer?.drawableSize ?? .zero) pending=\(activeSubmission != nil)"
+        "ordered=\(window?.isVisible == true) visible=\(window?.occlusionState.contains(.visible) == true) active-space=\(window?.isOnActiveSpace == true) key=\(window?.isKeyWindow == true) host=\(isAvailableForPlayback) display-updates=\(displayUpdates) result=\(lastResult)"
     }
     #endif
 
     func abandonPresentation() {
-        activeSubmission = nil
+        nextSubmission += 1
+        pending = nil
+        metalView?.isPaused = true
     }
 
     @discardableResult
     func present(
         _ image: CGImage,
+        targetHost: TimeInterval? = nil,
         captureURL: URL? = nil,
         didPresent: @escaping @MainActor (TimeInterval?) -> Void
     ) -> Bool {
-        guard activeSubmission == nil, let window, window.isVisible, !window.isMiniaturized,
-              bounds.width > 0, bounds.height > 0 else { return false }
-        setImageLayerHidden(false)
-        guard let metalPresenter else {
-            layer?.contents = image
+        guard pending == nil, isAvailableForPlayback else { return false }
+        guard let metalView else {
+            restingLayer?.contents = image
+            restingView.isHidden = false
             restingImage = image
-            imageOnSurface = image
             didPresent(nil)
             return true
         }
-
         nextSubmission += 1
-        let submission = nextSubmission
-        activeSubmission = submission
-        let submittedRevision = revision
-        let finished: @Sendable (TimeInterval?) -> Void = { [weak self] time in
+        pending = FrameSubmission(
+            id: nextSubmission, image: image, targetHost: targetHost, captureURL: captureURL,
+            revision: revision, completion: didPresent
+        )
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        restingView.isHidden = true
+        CATransaction.commit()
+        metalView.isPaused = false
+        return true
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    func draw(in view: MTKView) {
+        displayUpdates += 1
+        guard let submission = pending, let presenter = metalPresenter, isAvailableForPlayback else { return }
+        if let target = submission.targetHost, CACurrentMediaTime() + 0.009 < target { return }
+        guard let drawable = view.currentDrawable else {
+            lastResult = "no-drawable"
+            return
+        }
+        pending = nil
+        lastResult = "submitted"
+        presenter.submit(submission.image, to: drawable, captureURL: submission.captureURL) { [weak self] time, result in
             Task { @MainActor [weak self] in
-                guard let self, activeSubmission == submission else { return }
-                activeSubmission = nil
-                if time != nil {
-                    imageOnSurface = image
-                    if revision == submittedRevision { restingImage = image }
+                guard let self, nextSubmission == submission.id else { return }
+                lastResult = result
+                if submission.revision == revision, time != nil {
+                    hasPresentedMetalFrame = true
+                    restingImage = submission.image
                 }
-                didPresent(time)
-                displayRestingImage()
+                submission.completion(time)
             }
         }
-        guard metalPresenter.submit(image, captureURL: captureURL, finished: finished) else {
-            activeSubmission = nil
-            return false
-        }
-        return true
     }
 }
 
-/// Core Animation owns the layer geometry on the main actor. The Metal
-/// queue can wait for pooled drawables without blocking app input.
-private nonisolated final class TimelineMetalPresenter: @unchecked Sendable {
-    let layer: CAMetalLayer
+private final class TimelineMetalPresenter {
+    let view: MTKView
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private let queue: any MTLCommandQueue
     private let context: CIContext
-    private let submissions = DispatchQueue(label: "ReelFlow.timeline-preview-display", qos: .userInteractive)
-    private let submissionSlot = DispatchSemaphore(value: 1)
 
-    @MainActor
     init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
         self.queue = queue
         context = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates: false])
-        layer = CAMetalLayer()
-        layer.device = device
-        layer.pixelFormat = .bgra8Unorm
-        layer.colorspace = colorSpace
-        layer.framebufferOnly = false
+        view = MTKView(frame: .zero, device: device)
+        view.colorPixelFormat = .bgra8Unorm
+        view.colorspace = colorSpace
+        view.framebufferOnly = false
+        view.preferredFramesPerSecond = 60
+        view.isPaused = true
     }
 
-    func submit(_ image: CGImage, captureURL: URL?, finished: @escaping @Sendable (TimeInterval?) -> Void) -> Bool {
-        guard submissionSlot.wait(timeout: .now()) == .success else { return false }
-        submissions.async {
-            defer { self.submissionSlot.signal() }
-            guard let drawable = self.layer.nextDrawable(), let buffer = self.queue.makeCommandBuffer() else {
-                finished(nil)
+    func submit(
+        _ image: CGImage, to drawable: any CAMetalDrawable, captureURL: URL?,
+        finished: @escaping @Sendable (TimeInterval?, String) -> Void
+    ) {
+        autoreleasepool {
+            guard let buffer = queue.makeCommandBuffer() else {
+                finished(nil, "no-command-buffer")
                 return
             }
             let size = CGRect(x: 0, y: 0, width: drawable.texture.width, height: drawable.texture.height)
@@ -227,24 +253,23 @@ private nonisolated final class TimelineMetalPresenter: @unchecked Sendable {
                 y: (size.height - fitted.extent.height) / 2
             ))
             let output = centered.composited(over: CIImage(color: .black).cropped(to: size))
-            self.context.render(output, to: drawable.texture, commandBuffer: buffer, bounds: size, colorSpace: self.colorSpace)
+            context.render(output, to: drawable.texture, commandBuffer: buffer, bounds: size, colorSpace: colorSpace)
             #if DEBUG
             let readback = captureURL.flatMap { TimelineDrawableCapture(texture: drawable.texture, buffer: buffer, url: $0) }
             #endif
             drawable.addPresentedHandler { drawable in
                 let time = drawable.presentedTime
-                finished(time > 0 ? time : nil)
+                finished(time > 0 ? time : nil, time > 0 ? "presented" : "discarded-by-compositor")
                 #if DEBUG
                 if time > 0 { readback?.write() }
                 #endif
             }
             buffer.addCompletedHandler { buffer in
-                if buffer.status == .error { finished(nil) }
+                if buffer.status == .error { finished(nil, "gpu-error") }
             }
             buffer.present(drawable)
             buffer.commit()
         }
-        return true
     }
 }
 

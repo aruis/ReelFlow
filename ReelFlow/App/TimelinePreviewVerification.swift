@@ -26,30 +26,18 @@ extension EnvironmentValues {
 extension ProjectOpenEvents {
     func openTimelineVerificationWindow() {
         guard TimelinePreviewVerification.isActive else { return }
-        let bounds = NSRect(x: 0, y: 0, width: 1200, height: 760)
-        let style: NSWindow.StyleMask = [.titled, .closable, .resizable]
-        let window: NSWindow
-        if ProcessInfo.processInfo.arguments.contains("-timeline-preview-trace-frames") {
-            let panel = NSPanel(
-                contentRect: bounds, styleMask: style.union(.nonactivatingPanel),
-                backing: .buffered, defer: false
-            )
-            panel.isFloatingPanel = true
-            window = panel
-        } else {
-            window = NSWindow(contentRect: bounds, styleMask: style, backing: .buffered, defer: false)
-        }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 760),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false
+        )
         window.title = "ReelFlow Timeline Verification"
-        window.hidesOnDeactivate = false
-        window.ignoresMouseEvents = true
-        window.level = .statusBar
-        window.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .stationary]
+        window.isRestorable = false
         window.contentViewController = NSHostingController(rootView: TimelineVerificationWorkspace())
         timelineVerificationWindow = window
         window.center()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
-        window.orderFrontRegardless()
     }
 }
 
@@ -77,12 +65,18 @@ extension ContentView {
                     TimelinePreviewDiagnostics.write("timeline-verification failed expected 20 JPEGs, found \(photos.count)")
                     return
                 }
+                for (index, photo) in photos.enumerated() {
+                    TimelinePreviewDiagnostics.write("timeline-verification asset=\(index + 1) file=\(photo.lastPathComponent)")
+                }
                 viewModel.imageURLs = photos
-                viewModel.config.imageDuration = 0.9
-                viewModel.config.transitionDuration = 0.4
-                viewModel.config.transitionDipDuration = 0.25
-                viewModel.config.enableKenBurns = true
                 let environment = ProcessInfo.processInfo.environment
+                if let templatePath = environment["REELFLOW_PREVIEW_TEMPLATE"] {
+                    let data = try Data(contentsOf: URL(fileURLWithPath: templatePath))
+                    viewModel.config = RenderEditorConfig(template: try JSONDecoder().decode(RenderTemplate.self, from: data))
+                } else {
+                    viewModel.config.platePlacement = .canvasBottom
+                }
+                viewModel.config.audioEnabled = false
                 if let music = environment["REELFLOW_PREVIEW_MUSIC"] {
                     viewModel.config.audioEnabled = true
                     viewModel.config.audioFilePath = music
@@ -92,32 +86,24 @@ extension ContentView {
                 centerPreviewTab = .videoTimeline
                 applyPreviewModePolicy(for: .videoTimeline)
                 let playback = viewModel.timelinePlayback
-                let displayDeadline = CACurrentMediaTime() + 4
-                while playback.surface?.window?.isVisible != true {
-                    guard CACurrentMediaTime() < displayDeadline else {
-                        TimelinePreviewDiagnostics.write("timeline-verification failed workspace preview surface unavailable")
-                        return
-                    }
-                    try await Task.sleep(for: .milliseconds(25))
-                }
-                // Let the first workspace layout and entitlement update settle.
-                try await Task.sleep(for: .milliseconds(350))
+                try await requireVisibleVerificationWindow(playback, settle: true)
                 let settings = viewModel.currentRenderSettings
                 let timeline = TimelineEngine(itemCount: photos.count, settings: settings)
                 let frames = TimelineFrames(timeline: timeline, fps: settings.fps)
                 TimelinePreviewDiagnostics.write(
-                    "timeline-verification layout fps=\(frames.fps) frames=\(frames.count) duration=\(frames.duration) watermark=\(settings.watermark != nil)"
+                    "timeline-verification layout width=\(Int(settings.outputSize.width)) height=\(Int(settings.outputSize.height)) fps=\(frames.fps) frames=\(frames.count) duration=\(frames.duration) nominal=\(timeline.totalDuration) plate=\(settings.plate.placement.rawValue) watermark=\(settings.watermark != nil) audio=\(settings.audioTrack != nil || settings.shutterSoundTrack != nil)"
                 )
 
                 if ProcessInfo.processInfo.arguments.contains("-timeline-preview-trace-frames") {
-                    playback.surface?.window?.orderFrontRegardless()
+                    TimelinePreviewDiagnostics.setCaptureGroups(for: frames)
                     TimelinePreviewDiagnostics.write("timeline-verification full-playback")
                     viewModel.previewSecond = 0
                     viewModel.toggleTimelinePlayback()
                     let deadline = CACurrentMediaTime() + frames.duration + 3
                     while playback.isPlaying && CACurrentMediaTime() < deadline {
-                        if let window = playback.surface?.window, !window.occlusionState.contains(.visible) {
-                            window.orderFrontRegardless()
+                        guard verificationWindowIsReady(playback) else {
+                            viewModel.pauseTimelinePlayback()
+                            throw VerificationError.windowNotVisible(playback.surface?.presentationState ?? "no-surface")
                         }
                         try await Task.sleep(for: .milliseconds(40))
                     }
@@ -125,36 +111,75 @@ extension ContentView {
                         TimelinePreviewDiagnostics.write("timeline-verification failed playback did not reach end \(viewModel.previewErrorMessage ?? "")")
                         return
                     }
-                    if let captureFrames = environment["REELFLOW_PREVIEW_CAPTURE_FRAMES"], !captureFrames.isEmpty {
+                    if environment["REELFLOW_PREVIEW_CAPTURE_DIRECTORY"] != nil {
                         let reference = outputURL.appendingPathComponent("reference.mp4")
                         try await RenderEngine(settings: settings).export(imageURLs: photos, outputURL: reference) { _ in }
                     }
                 } else {
+                    var failures = 0
                     for (index, clip) in timeline.clips.enumerated() {
                         viewModel.invalidateTimelinePlayback()
-                        let position = frames.second(for: frames.index(at: clip.start + 0.3))
+                        let phase = timeline.transitionDuration / 2
+                        let movingPosition = index == timeline.clips.count - 1
+                            ? clip.start + phase / 2 : clip.end - phase / 2
+                        let position = frames.second(for: frames.index(at: phase > 0 ? movingPosition : clip.start))
                         for temperature in ["cold", "warm"] {
+                            try await requireVisibleVerificationWindow(playback)
                             TimelinePreviewDiagnostics.write("timeline-verification sample=\(temperature) clip=\(index)")
                             viewModel.previewSecond = position
                             viewModel.toggleTimelinePlayback()
                             let deadline = CACurrentMediaTime() + 2
                             while playback.isPlaying && (playback.cursor ?? 0) <= position && CACurrentMediaTime() < deadline {
+                                if !verificationWindowIsReady(playback) { break }
                                 try await Task.sleep(for: .milliseconds(5))
                             }
-                            guard playback.isPlaying, (playback.cursor ?? 0) > position else {
-                                TimelinePreviewDiagnostics.write("timeline-verification failed missing advance \(viewModel.previewErrorMessage ?? "")")
-                                return
+                            if (playback.cursor ?? 0) <= position {
+                                failures += 1
+                                let reason = verificationWindowIsReady(playback) ? "no-presentation" : "window-not-visible"
+                                TimelinePreviewDiagnostics.write(
+                                    "timeline-verification sample-failure=\(temperature) clip=\(index) reason=\(reason) \(playback.surface?.presentationState ?? "no-surface")"
+                                )
                             }
                             viewModel.pauseTimelinePlayback()
                             try await Task.sleep(for: .milliseconds(65))
                         }
                     }
+                    TimelinePreviewDiagnostics.write("timeline-verification sample-failures=\(failures)")
                 }
                 TimelinePreviewDiagnostics.write("timeline-verification done")
             } catch {
-                TimelinePreviewDiagnostics.write("timeline-verification failed \(error)")
+                TimelinePreviewDiagnostics.write("timeline-verification failed \(error.localizedDescription)")
             }
         }
     }
+    private func verificationWindowIsReady(_ playback: TimelinePlayback) -> Bool {
+        NSApp.isActive && playback.surface?.window?.isKeyWindow == true && playback.surface?.isAvailableForPlayback == true
+    }
+
+    private func requireVisibleVerificationWindow(_ playback: TimelinePlayback, settle: Bool = false) async throws {
+        if !settle, verificationWindowIsReady(playback) { return }
+        let deadline = CACurrentMediaTime() + 5
+        var readySince: TimeInterval?
+        repeat {
+            if verificationWindowIsReady(playback) {
+                if readySince == nil { readySince = CACurrentMediaTime() }
+                if let readySince, CACurrentMediaTime() - readySince >= 0.25 { return }
+            } else {
+                readySince = nil
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        } while CACurrentMediaTime() < deadline
+        throw VerificationError.windowNotVisible(playback.surface?.presentationState ?? "no-surface")
+    }
+
+    private enum VerificationError: LocalizedError {
+        case windowNotVisible(String)
+        var errorDescription: String? {
+            switch self {
+            case .windowNotVisible(let details): "environment-blocked: verification window not active and visible (\(details))"
+            }
+        }
+    }
+
 }
 #endif

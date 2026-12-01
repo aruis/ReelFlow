@@ -7,10 +7,8 @@ enum TimelinePreviewDiagnostics {
     private static let trace = ProcessInfo.processInfo.arguments.contains("-timeline-preview-trace")
     private static let captureDirectory = ProcessInfo.processInfo.environment["REELFLOW_PREVIEW_CAPTURE_DIRECTORY"]
         .map { URL(fileURLWithPath: $0, isDirectory: true) }
-    private static let captureFrames = Set(
-        (ProcessInfo.processInfo.environment["REELFLOW_PREVIEW_CAPTURE_FRAMES"] ?? "")
-            .split(separator: ",").compactMap { Int($0) }
-    )
+    private static var captureGroups: [Int: String] = [:]
+    private static var presentedGroups: Set<String> = []
     private static let traceFrames = ProcessInfo.processInfo.arguments.contains("-timeline-preview-trace-frames")
     #endif
 
@@ -30,6 +28,7 @@ enum TimelinePreviewDiagnostics {
             if firstAdvance { write("timeline-preview presentation-unavailable start=\(startFrame) frame=\(frame)") }
             return
         }
+        if let group = captureGroups[frame] { presentedGroups.insert(group) }
         let latency = (presentedAt - requestedAt) * 1000
         let lateness = (presentedAt - targetHost) * 1000
         let tag = firstAdvance ? "first-advance" : "frame"
@@ -50,7 +49,7 @@ enum TimelinePreviewDiagnostics {
 
     static func captureURL(for frame: Int, requestedAt: TimeInterval) -> URL? {
         #if DEBUG
-        if let captureDirectory, captureFrames.contains(frame) {
+        if let captureDirectory, let group = captureGroups[frame], !presentedGroups.contains(group) {
             let name = String(format: "%.6f-%06d.png", requestedAt, frame)
             return captureDirectory.appendingPathComponent(name)
         }
@@ -59,6 +58,37 @@ enum TimelinePreviewDiagnostics {
     }
 
     #if DEBUG
+    static func setCaptureGroups(for frames: TimelineFrames) {
+        captureGroups = [:]
+        presentedGroups = []
+        for clip in frames.timeline.clips.dropLast() {
+            let next = frames.timeline.clips[clip.index + 1]
+            let halfFade = frames.timeline.transitionDuration / 2
+            let positions = [
+                ("fade-out", clip.end - halfFade, clip.end),
+                ("dip", clip.end, next.start),
+                ("fade-in", next.start, next.start + halfFade)
+            ]
+            for (phase, start, end) in positions {
+                let indices = (max(frames.index(at: start), 0)..<min(frames.index(at: end) + 1, frames.count))
+                    .filter { index in
+                        let second = frames.second(for: index)
+                        guard second >= start && second < end else { return false }
+                        let layers = frames.snapshot(for: index).layers
+                        return phase == "dip" ? layers.isEmpty : layers.contains { $0.opacity > 0 && $0.opacity < 1 }
+                    }
+                if let first = indices.first, let last = indices.last {
+                    let name = "\(clip.index + 1)-\(phase)"
+                    for index in indices { captureGroups[index] = name }
+                    write("timeline-verification group=\(name) first=\(first) last=\(last)")
+                }
+            }
+        }
+        let final = frames.count - 1
+        captureGroups[final] = "last-frame"
+        write("timeline-verification group=last-frame first=\(final) last=\(final)")
+    }
+
     static func reportPresentationTimeout(frame: Int, details: String) {
         if trace { write("timeline-preview timeout-frame=\(frame) \(details)") }
     }
