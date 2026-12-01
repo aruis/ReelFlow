@@ -148,6 +148,18 @@ final class TimelinePreviewView: NSView, MTKViewDelegate, TimelinePlaybackSurfac
         displayRestingImage()
     }
 
+    func holdScrubFrame(_ image: CGImage?, frame: Int) {
+        hold(image)
+        #if DEBUG
+        if let playback, !playback.isPlaying, !restingView.isHidden {
+            TimelinePreviewDiagnostics.didApplyScrubFrame(
+                frame, hasImage: restingLayer?.contents != nil,
+                primaryButtonDown: NSEvent.pressedMouseButtons & 1 != 0
+            )
+        }
+        #endif
+    }
+
     func displayRestingImage() {
         guard playback?.isPlaying != true else { return }
         abandonPresentation()

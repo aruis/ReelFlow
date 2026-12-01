@@ -15,6 +15,7 @@ protocol TimelinePlaybackSurface: AnyObject {
     func discardQueuedPresentation()
     func displayRestingImage()
     func hold(_ image: CGImage?)
+    func holdScrubFrame(_ image: CGImage?, frame: Int)
     func present(
         _ image: CGImage, frame: Int, targetHost: TimeInterval?, captureURL: URL?,
         didPresent: @escaping @MainActor (TimeInterval?) -> Void
@@ -30,6 +31,9 @@ final class TimelinePlayback: ObservableObject {
 
     private(set) var renderer: TimelinePreviewRenderer?
     private var task: Task<Void, Never>?
+    private var scrubTask: Task<Void, Never>?
+    private var queuedScrubFrame: Int?
+    private var onScrubFinished: (() -> Void)?
     private var prefetchTask: Task<Void, Never>?
     private var prefetchedClip: Int?
     private var audioTask: Task<AVPlayer, Error>?
@@ -71,6 +75,7 @@ final class TimelinePlayback: ObservableObject {
 
     func invalidate() {
         pause()
+        cancelScrubbing()
         suspendPrefetch()
         audioTask?.cancel()
         audioTask = nil
@@ -111,6 +116,51 @@ final class TimelinePlayback: ObservableObject {
         return image
     }
 
+    func beginScrubbing() {
+        onScrubFinished = nil
+        suspendPrefetch()
+    }
+
+    func scrub(to frame: Int, renderer: TimelinePreviewRenderer) {
+        queuedScrubFrame = frame
+        guard scrubTask == nil else { return }
+        let resolution = min(highResolution, max(lowResolution, surface?.displayMaxDimension ?? lowResolution))
+        scrubTask = Task(priority: .userInitiated) { [weak self] in
+            await self?.renderScrubFrames(renderer: renderer, resolution: resolution)
+        }
+    }
+
+    func finishScrubbing(_ onFinished: @escaping () -> Void) {
+        if scrubTask == nil {
+            onFinished()
+        } else {
+            onScrubFinished = onFinished
+        }
+    }
+
+    func cancelScrubbing() {
+        scrubTask?.cancel()
+        scrubTask = nil
+        queuedScrubFrame = nil
+        onScrubFinished = nil
+    }
+
+    private func renderScrubFrames(renderer: TimelinePreviewRenderer, resolution: CGFloat) async {
+        while !Task.isCancelled, let frame = queuedScrubFrame {
+            queuedScrubFrame = nil
+            let image = try? await renderer.frame(frame, maxDimension: resolution)
+            guard !Task.isCancelled else { return }
+            // Keep moving under continuous input, then render only the newest queued target.
+            if queuedScrubFrame == frame { queuedScrubFrame = nil }
+            surface?.holdScrubFrame(image, frame: frame)
+        }
+        guard !Task.isCancelled else { return }
+        scrubTask = nil
+        let onFinished = onScrubFinished
+        onScrubFinished = nil
+        onFinished?()
+    }
+
     func play(
         at second: TimeInterval,
         frameRange: ClosedRange<Int>? = nil,
@@ -120,6 +170,7 @@ final class TimelinePlayback: ObservableObject {
         onStop: @escaping @MainActor (TimeInterval, Error?) -> Void
     ) {
         guard !isPlaying else { return }
+        cancelScrubbing()
         let frames = renderer.frames
         let selectedFrame = frames.index(at: second)
         let start = frameRange?.lowerBound ?? (second >= frames.duration ? 0 : selectedFrame)

@@ -76,28 +76,7 @@ struct TimelinePlaybackTests {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let urls = try [NSColor.blue, .orange, .purple].enumerated().map { index, color in
-            let url = directory.appending(path: "\(index).png")
-            let bitmap = try #require(CGContext(
-                data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-            ))
-            bitmap.setFillColor(color.cgColor)
-            bitmap.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
-            let image = try #require(bitmap.makeImage())
-            let output = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
-            CGImageDestinationAddImage(output, image, nil)
-            #expect(CGImageDestinationFinalize(output))
-            return url
-        }
-
-        let viewModel = ExportViewModel()
-        viewModel.config.imageDuration = 0.5
-        viewModel.config.transitionDuration = 0.2
-        viewModel.config.transitionDipDuration = 0.1
-        viewModel.config.outputWidth = 640
-        viewModel.config.outputHeight = 360
-        viewModel.imageURLs = urls
+        let viewModel = try makePlaybackModel(in: directory)
         let surface = PlaybackSink()
         viewModel.timelinePlayback.surface = surface
         let frames = try #require(viewModel.timelinePreviewFrames)
@@ -132,6 +111,131 @@ struct TimelinePlaybackTests {
         viewModel.invalidateTimelinePlayback()
     }
 
+    @Test(arguments: [false, true])
+    func scrubAppliesPhotoAndTransitionPixelsBeforeRelease(startsPlaying: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let viewModel = try makePlaybackModel(in: directory)
+        let surface = PlaybackSink()
+        viewModel.timelinePlayback.surface = surface
+
+        if startsPlaying {
+            viewModel.toggleTimelinePlayback()
+            let deadline = ContinuousClock.now + .seconds(3)
+            while surface.presentedFrames.isEmpty, viewModel.timelinePlayback.isPlaying, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(!surface.presentedFrames.isEmpty)
+        }
+        #expect(viewModel.timelinePlayback.isPlaying == startsPlaying)
+        viewModel.beginTimelineScrub()
+        #expect(!viewModel.timelinePlayback.isPlaying)
+
+        let outgoing = 6
+        let fadeOut = 13
+        let dip = 16
+        let incoming = 24
+        viewModel.scrubTimeline(to: outgoing)
+        let outgoingImage = try await waitForScrubFrame(outgoing, on: surface)
+        viewModel.scrubTimeline(to: fadeOut)
+        let fadedImage = try await waitForScrubFrame(fadeOut, on: surface)
+
+        surface.onScrubFrame = { [weak viewModel] frame in
+            guard frame == dip else { return }
+            for _ in 0..<40 {
+                viewModel?.scrubTimeline(to: outgoing)
+                viewModel?.scrubTimeline(to: dip)
+            }
+            viewModel?.scrubTimeline(to: incoming)
+        }
+        viewModel.scrubTimeline(to: dip)
+        let incomingImage = try await waitForScrubFrame(incoming, on: surface)
+        #expect(surface.scrubFrames.map(\.frame) == [outgoing, fadeOut, dip, incoming])
+        let dipImage = try #require(surface.scrubFrames.first { $0.frame == dip }?.image)
+
+        let renderer = try #require(viewModel.timelinePlayback.renderer)
+        let outgoingPixels = try pixelSignature(of: outgoingImage)
+        let fadedPixels = try pixelSignature(of: fadedImage)
+        let dipPixels = try pixelSignature(of: dipImage)
+        let incomingPixels = try pixelSignature(of: incomingImage)
+        #expect(fadedPixels != outgoingPixels)
+        #expect(fadedPixels != dipPixels)
+        #expect(outgoingPixels != dipPixels)
+        #expect(incomingPixels != dipPixels)
+        #expect(outgoingPixels != incomingPixels)
+        for applied in [(outgoing, outgoingPixels), (fadeOut, fadedPixels), (dip, dipPixels), (incoming, incomingPixels)] {
+            let reference = try await renderer.frame(applied.0, maxDimension: surface.displayMaxDimension)
+            #expect(try pixelSignature(of: reference) == applied.1)
+        }
+        #expect(!viewModel.timelinePlayback.isPlaying)
+        #expect(viewModel.previewSecond == renderer.frames.second(for: incoming))
+
+        viewModel.endTimelineScrub(resumingPlayback: startsPlaying)
+        #expect(viewModel.timelinePlayback.isPlaying == startsPlaying)
+        if startsPlaying {
+            #expect(viewModel.timelinePlayback.cursor == renderer.frames.second(for: incoming))
+        } else {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while viewModel.timelineStillImage == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let finalImage = try #require(viewModel.timelineStillImage)
+            #expect(try pixelSignature(of: finalImage) == incomingPixels)
+        }
+        viewModel.invalidateTimelinePlayback()
+    }
+
+    private func waitForScrubFrame(_ frame: Int, on surface: PlaybackSink) async throws -> CGImage {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while surface.scrubFrames.last?.frame != frame, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(surface.scrubFrames.last?.frame == frame)
+        return try #require(surface.scrubFrames.last?.image)
+    }
+
+    private func pixelSignature(of image: CGImage) throws -> [UInt8] {
+        let width = 32
+        let height = 18
+        var channels = [UInt8](repeating: 0, count: width * height * 4)
+        try channels.withUnsafeMutableBytes { bytes in
+            let context = try #require(CGContext(
+                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return channels
+    }
+
+    private func makePlaybackModel(in directory: URL) throws -> ExportViewModel {
+        let urls = try [NSColor.blue, .orange, .purple].enumerated().map { index, color in
+            let url = directory.appending(path: "\(index).png")
+            let bitmap = try #require(CGContext(
+                data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+            bitmap.setFillColor(color.cgColor)
+            bitmap.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+            let image = try #require(bitmap.makeImage())
+            let output = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(output, image, nil)
+            #expect(CGImageDestinationFinalize(output))
+            return url
+        }
+
+        let viewModel = ExportViewModel()
+        viewModel.config.imageDuration = 0.5
+        viewModel.config.transitionDuration = 0.2
+        viewModel.config.transitionDipDuration = 0.1
+        viewModel.config.outputWidth = 640
+        viewModel.config.outputHeight = 360
+        viewModel.imageURLs = urls
+        return viewModel
+    }
+
     private final class PlaybackSink: TimelinePlaybackSurface {
         let isAvailableForPlayback = true
         let displayMaxDimension: CGFloat = 640
@@ -139,10 +243,18 @@ struct TimelinePlaybackTests {
         let presentationState = "headless"
         var presentedFrames: [Int] = []
         var heldImage: CGImage?
+        var scrubFrames: [(frame: Int, image: CGImage?)] = []
+        var onScrubFrame: ((Int) -> Void)?
 
         func displayRestingImage() {}
         func discardQueuedPresentation() {}
         func hold(_ image: CGImage?) { heldImage = image }
+
+        func holdScrubFrame(_ image: CGImage?, frame: Int) {
+            hold(image)
+            scrubFrames.append((frame, image))
+            onScrubFrame?(frame)
+        }
 
         func present(
             _ image: CGImage, frame: Int, targetHost: TimeInterval?, captureURL: URL?,
