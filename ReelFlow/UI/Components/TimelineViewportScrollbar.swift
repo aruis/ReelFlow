@@ -37,7 +37,6 @@ struct TimelineViewportScrollbar: View {
                         .onEnded { _ in grabOffset = nil }
                 )
         }
-        .frame(height: 10)
         .accessibilityLabel("滚动时间轴")
         .accessibilityValue(Text(Double(viewport.origin / (1 - viewport.visibleFraction)).formatted(.percent.precision(.fractionLength(0)))))
         .accessibilityAdjustableAction { direction in

@@ -9,11 +9,9 @@ struct TimelineTransport: View {
     @State private var viewport = TimelineViewport()
     @State private var pointer = TimelinePointerInteraction()
     @State private var hoverX: CGFloat?
-    @State private var hoveredBoundary: Int?
     @FocusState private var stripFocused: Bool
 
     private let photoHeight: CGFloat = 66
-    private let markerHeight: CGFloat = 23
     private let audioHeight: CGFloat = 22
     private let edge: CGFloat = 7
 
@@ -26,7 +24,7 @@ struct TimelineTransport: View {
     }
 
     private var stripHeight: CGFloat {
-        photoHeight + markerHeight + (audioDuration == nil ? 0 : audioHeight)
+        photoHeight + (audioDuration == nil ? 0 : audioHeight)
     }
 
     var body: some View {
@@ -36,6 +34,7 @@ struct TimelineTransport: View {
                 HStack(spacing: 10) {
                     playButton
                     readout
+                    if let frames { transitionControl(frames: frames) }
                     Spacer(minLength: 4)
                     viewportControls(width: width)
                 }
@@ -47,10 +46,13 @@ struct TimelineTransport: View {
             }
             .frame(height: stripHeight)
 
-            if viewport.zoom > 1 {
-                TimelineViewportScrollbar(viewport: $viewport) { hoverX = nil }
-                    .padding(.horizontal, edge)
+            ZStack {
+                if viewport.zoom > 1 {
+                    TimelineViewportScrollbar(viewport: $viewport) { hoverX = nil }
+                }
             }
+            .frame(height: 10)
+            .padding(.horizontal, edge)
         }
         .onChange(of: progress) { _, newValue in
             viewport.follow(newValue)
@@ -83,10 +85,6 @@ struct TimelineTransport: View {
                 .accessibilityIdentifier("timeline_preview_duration")
             if let frames {
                 Text(photoReadout(frames))
-                if !playback.isPlaying || pointer.isDragging {
-                    Text(frameReadout(frames))
-                        .accessibilityIdentifier("timeline_preview_frame")
-                }
             }
         }
         .font(.caption.weight(.semibold))
@@ -100,10 +98,6 @@ struct TimelineTransport: View {
 
     private func photoReadout(_ frames: TimelineFrames) -> String {
         String(localized: "第 \(frames.neighboringPhoto(at: second) + 1) / \(frames.timeline.clips.count) 张")
-    }
-
-    private func frameReadout(_ frames: TimelineFrames) -> String {
-        String(localized: "第 \(frames.index(at: second) + 1) / \(frames.count) 帧")
     }
 
     private func viewportControls(width: CGFloat) -> some View {
@@ -125,28 +119,6 @@ struct TimelineTransport: View {
             .help("放大时间轴（按住 Option 滚动或双指捏合）")
             .accessibilityLabel("放大时间轴")
             .disabled(viewport.zoom >= maximumZoom(width: width) || frames == nil)
-
-            Button {
-                viewport = TimelineViewport()
-                hoverX = nil
-            } label: {
-                Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
-            }
-            .help("适配全片")
-            .accessibilityLabel("适配全片")
-            .accessibilityIdentifier("timeline_fit")
-            .disabled(viewport.zoom == 1)
-
-            Button {
-                viewport.reveal(progress)
-                hoverX = nil
-            } label: {
-                Image(systemName: "location")
-            }
-            .help("回到播放头")
-            .accessibilityLabel("回到播放头")
-            .accessibilityIdentifier("timeline_reveal_playhead")
-            .disabled(viewport.zoom == 1)
         }
         .buttonStyle(.borderless)
         .font(.system(size: 12))
@@ -178,15 +150,10 @@ struct TimelineTransport: View {
                             edge: edge
                         )
                         .frame(height: audioHeight - 3)
-                        .offset(y: photoHeight + markerHeight + 1)
+                        .offset(y: photoHeight + 1)
                         .accessibilityLabel("音频波形")
                     }
                     seekSurface(frames: frames, width: width, playheadX: playheadX)
-                    if showsIndividualTiles {
-                        ForEach(visible.dropFirst(visible.first == 0 ? 1 : 0), id: \.self) { index in
-                            transitionButton(entering: index, frames: frames, width: width)
-                        }
-                    }
                     if (0...width + edge * 2).contains(playheadX) {
                         playhead
                             .offset(x: playheadX - 5)
@@ -267,53 +234,20 @@ struct TimelineTransport: View {
         .allowsHitTesting(false)
     }
 
-    private func transitionButton(entering index: Int, frames: TimelineFrames, width: CGFloat) -> some View {
+    private func transitionControl(frames: TimelineFrames) -> some View {
+        let current = frames.neighboringPhoto(at: second)
+        let next = current + 1
         let clips = frames.timeline.clips
-        let boundary = (clips[index - 1].end + clips[index].start) / 2
-        let x = offset(for: boundary, width: width)
-        let interval = offset(for: clips[index].start, width: width)
-            - offset(for: clips[index - 1].start, width: width)
-        let targetWidth = min(23, interval)
-        let preview = {
+        return Button("预览下一处转场") {
+            let boundary = (clips[current].end + clips[next].start) / 2
             viewport.reveal(CGFloat(boundary / duration))
-            viewModel.previewTimelineTransition(entering: index)
+            viewModel.previewTimelineTransition(entering: next)
         }
-        return Button(action: preview) {
-            ZStack {
-                if hoveredBoundary == index {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color.accentColor.opacity(0.22))
-                        .padding(.vertical, 2)
-                }
-                if targetWidth >= 9 {
-                    Image(systemName: "arrowtriangle.right.and.line.vertical.and.arrowtriangle.left")
-                        .font(.system(size: targetWidth >= 17 ? 10 : 7, weight: .semibold))
-                } else {
-                    Rectangle().frame(width: min(targetWidth, 1), height: 7)
-                }
-            }
-            .frame(width: targetWidth, height: markerHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(hoveredBoundary == index ? Color.accentColor : .primary)
-        .onHover { inside in
-            if inside {
-                hoveredBoundary = index
-            } else if hoveredBoundary == index {
-                hoveredBoundary = nil
-            }
-        }
-        .help("看这次转场")
-        .onKeyPress(.return) {
-            preview()
-            return .handled
-        }
-        .accessibilityLabel("看这次转场")
-        .accessibilityValue("\(viewModel.imageURLs[index - 1].lastPathComponent) → \(viewModel.imageURLs[index].lastPathComponent)")
-        .accessibilityIdentifier("timeline_transition_\(index)")
-        .disabled(!viewModel.canPlayTimeline)
-        .position(x: x, y: photoHeight + markerHeight / 2)
+        .buttonStyle(.borderless)
+        .font(.system(size: 12))
+        .help("播放当前照片切换到下一张的片段，然后暂停")
+        .accessibilityIdentifier("timeline_preview_next_transition")
+        .disabled(!clips.indices.contains(next) || !viewModel.canPlayTimeline || playback.isPlaying || pointer.isDragging)
     }
 
     private var playhead: some View {
@@ -386,7 +320,7 @@ struct TimelineTransport: View {
                 return .handled
             }
             .accessibilityLabel("照片时间轴")
-            .accessibilityValue(Text(verbatim: "\(timeReadout), \(photoReadout(frames)), \(frameReadout(frames))"))
+            .accessibilityValue(Text(verbatim: "\(timeReadout), \(photoReadout(frames))"))
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: viewModel.stepTimeline(by: 1)
