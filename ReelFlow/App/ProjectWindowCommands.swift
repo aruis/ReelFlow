@@ -7,6 +7,7 @@ final class ProjectOpenEvents: NSObject, NSApplicationDelegate, ObservableObject
     @Published private(set) var requests: [URL] = []
     var reopenWorkspace: (() -> Void)?
     var visibleWorkspaces = 0
+    var requestedWhatsNew = false
 
     #if DEBUG
     var timelineVerificationWindow: NSWindow?
@@ -37,6 +38,7 @@ struct ProjectWorkspaceWindow: View {
     @StateObject private var viewModel: ExportViewModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.controlActiveState) private var activeState
+    @AppStorage(WhatsNew.seenVersionKey) private var seenVersion = ""
 
     init(purchaseStore: PurchaseStore, openEvents: ProjectOpenEvents) {
         self.purchaseStore = purchaseStore
@@ -57,9 +59,24 @@ struct ProjectWorkspaceWindow: View {
             }
             .onDisappear { openEvents.visibleWorkspaces -= 1 }
             .onChange(of: openEvents.requests) { _, _ in openPendingProjectIfReady() }
-            .onChange(of: activeState) { _, _ in openPendingProjectIfReady() }
+            .onChange(of: activeState, initial: true) { _, _ in
+                openPendingProjectIfReady()
+                offerWhatsNewIfNeeded()
+            }
             .onChange(of: viewModel.isBusy) { _, _ in openPendingProjectIfReady() }
             .onChange(of: purchaseStore.entitlementState) { _, _ in openPendingProjectIfReady() }
+    }
+
+    private func offerWhatsNewIfNeeded() {
+        guard activeState == .key, !openEvents.requestedWhatsNew,
+              let version = WhatsNew.currentNotesVersion,
+              WhatsNew.shouldShow(version, after: seenVersion) else { return }
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        guard !TimelinePreviewVerification.isActive, !arguments.contains("-ui-test-skip-whats-new") else { return }
+        #endif
+        openEvents.requestedWhatsNew = true
+        openWindow(id: WhatsNew.windowID)
     }
 
     private func openPendingProjectIfReady() {

@@ -42,7 +42,8 @@ final class ReelFlowUITests: XCTestCase {
         app.launchArguments += [
             "-AppleLanguages", "(\(language.rawValue))",
             "-AppleLocale", language.rawValue,
-            "-ApplePersistenceIgnoreState", "YES"
+            "-ApplePersistenceIgnoreState", "YES",
+            "-ui-test-skip-whats-new"
         ]
         app.launchEnvironment["NSQuitAlwaysKeepsWindows"] = "NO"
         return app

@@ -1,6 +1,96 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "新功能" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What’s New"
+          }
+        }
+      }
+    },
+    "ReelFlow 新功能" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What’s New in ReelFlow"
+          }
+        }
+      }
+    },
+    "实时预览时间轴" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview the timeline live"
+          }
+        }
+      }
+    },
+    "按住播放头或照片条拖动，大预览会同步更新。也可以单独看下一处转场。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drag the playhead or filmstrip to preview as you go. You can also play just the next transition."
+          }
+        }
+      }
+    },
+    "保存项目，稍后继续" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save a project and pick up later"
+          }
+        }
+      }
+    },
+    "保存照片顺序、配乐和视频设置，下次打开项目就能接着编辑。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save your photo order, music, and video settings so you can pick up where you left off."
+          }
+        }
+      }
+    },
+    "更快整理照片" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Organize photos faster"
+          }
+        }
+      }
+    },
+    "拖动照片即可重新排序，误删后按 ⌘Z 恢复。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drag photos to reorder them. Press ⌘Z to undo a removal."
+          }
+        }
+      }
+    },
+    "开始使用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Get Started"
+          }
+        }
+      }
+    },
     "预览下一处转场" : {
       "localizations" : {
         "en" : {

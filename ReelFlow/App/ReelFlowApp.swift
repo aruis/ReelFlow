@@ -22,6 +22,12 @@ struct ReelFlowApp: App {
             ProjectWindowCommands()
         }
 
+        Window("新功能", id: WhatsNew.windowID) {
+            WhatsNewView(version: WhatsNew.notesVersion)
+        }
+        .windowResizability(.contentSize)
+        .commandsRemoved()
+
         Window(String(localized: "关于 ReelFlow"), id: AboutReelFlowView.windowID) {
             AboutReelFlowView(hasProAccess: purchaseStore.hasProAccess)
         }
@@ -36,6 +42,12 @@ private struct ReelFlowAppCommands: Commands {
     @ObservedObject var purchaseStore: PurchaseStore
 
     var body: some Commands {
+        if WhatsNew.currentNotesVersion != nil {
+            CommandGroup(after: .help) {
+                Button("新功能") { openWindow(id: WhatsNew.windowID) }
+            }
+        }
+
         CommandGroup(replacing: .appInfo) {
             Button(String(localized: "关于 ReelFlow")) {
                 openWindow(id: AboutReelFlowView.windowID)
